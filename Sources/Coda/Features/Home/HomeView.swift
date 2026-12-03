@@ -243,6 +243,9 @@ private struct StandardHomeView: View {
     @State private var likedCoverTracks: [Track] = []
     @State private var likedCoverAuthentication: String?
     @State private var likedCoverRequest = UUID()
+    #if os(macOS)
+    @State private var launchingCarouselAlbumID: Int?
+    #endif
 
     private struct LikedCoverContext: Hashable {
         let authentication: String?
@@ -372,8 +375,57 @@ private struct StandardHomeView: View {
         }
     }
 
+    #if os(macOS)
+    private var carouselAlbums: [HomeCarouselAlbum] {
+        var result: [HomeCarouselAlbum] = []
+        var seen = Set<Int>()
+        for track in dailySongs.value {
+            let album = track.album
+            guard album.id != 0, !album.name.isEmpty,
+                  let pic = album.picUrl, !pic.isEmpty,
+                  seen.insert(album.id).inserted else { continue }
+            result.append(HomeCarouselAlbum(
+                id: album.id,
+                name: album.name,
+                artistName: track.artistNames,
+                coverURL: pic.resizedImageURL(512)
+            ))
+            if result.count >= 16 { return result }
+        }
+        for album in model.newAlbums {
+            guard album.id != 0, !album.name.isEmpty,
+                  let pic = album.picUrl, !pic.isEmpty,
+                  seen.insert(album.id).inserted else { continue }
+            result.append(HomeCarouselAlbum(
+                id: album.id,
+                name: album.name,
+                artistName: album.artistName,
+                coverURL: pic.resizedImageURL(512)
+            ))
+            if result.count >= 16 { break }
+        }
+        return result
+    }
+    #endif
+
     private var loadedBody: some View {
         LazyVStack(alignment: .leading, spacing: HomeLayout.sectionSpacing) {
+            #if os(macOS)
+            if !carouselAlbums.isEmpty {
+                HomeAlbumCarousel(
+                    albums: carouselAlbums,
+                    loadingAlbumID: launchingCarouselAlbumID,
+                    onOpenAlbum: { albumID in
+                        openDestination(.album(albumID))
+                    },
+                    onPlayAlbum: { albumID in
+                        playAlbumImmersively(albumID)
+                    }
+                )
+                .pageHeaderTopPadding(8)
+            }
+            #endif
+
             if showsDailySongRows {
                 dailySongRows.pageHeaderTopPadding(8)
             } else if !account.isLoggedIn, account.provider.supports(.dailySongs), model.radarPlaylists.isEmpty {
@@ -385,7 +437,11 @@ private struct StandardHomeView: View {
                 if model.loadingModules.contains(.features) {
                     featureSkeleton
                 } else {
+                    #if os(macOS)
+                    featureCards.pageHeaderTopPadding(carouselAlbums.isEmpty ? 8 : 0)
+                    #else
                     featureCards.pageHeaderTopPadding(8)
+                    #endif
                 }
             }
 
@@ -513,7 +569,7 @@ private struct StandardHomeView: View {
         return HorizontalPagingScrollView(itemCount: model.radarPlaylists.count,
                                           resetKey: model.radarPlaylists.first?.id) { visibleCount in
             VStack(alignment: .leading, spacing: Theme.Spacing.component) {
-                HStack(spacing: Theme.Spacing.component) {
+                LazyHStack(spacing: Theme.Spacing.component) {
                     if account.isLoggedIn {
                         NavigationLink(value: Destination.daily) {
                             FeatureCard(
@@ -555,7 +611,7 @@ private struct StandardHomeView: View {
                 .frame(height: FeatureCard.height)
 
                 if showsSecondRow {
-                    HStack(spacing: Theme.Spacing.component) {
+                    LazyHStack(spacing: Theme.Spacing.component) {
                         ForEach(model.radarPlaylists.prefix(visibleCount).dropFirst(firstRowRadarCount)) { radar in
                             radarFeatureCard(radar)
                         }
@@ -608,6 +664,30 @@ private struct StandardHomeView: View {
     }
 
     // MARK: - Cards
+
+    #if os(macOS)
+    private func playAlbumImmersively(_ albumID: Int) {
+        guard launchingCarouselAlbumID == nil else { return }
+        launchingCarouselAlbumID = albumID
+        Task { @MainActor in
+            defer { launchingCarouselAlbumID = nil }
+            guard let detail = try? await NeteaseAPI.album(id: albumID),
+                  let first = detail.songs.first else {
+                ToastCenter.shared.show(String(localized: "专辑加载失败"))
+                return
+            }
+            player.play(
+                tracks: detail.songs,
+                source: .album(albumID),
+                startAt: first,
+                context: .album(id: albumID, name: detail.album.name)
+            )
+            withAnimation(AppAnimation.smooth) {
+                player.showNowPlaying = true
+            }
+        }
+    }
+    #endif
 
     private func albumCard(_ album: AlbumSummary, size: CGFloat) -> some View {
         NavigationLink(value: Destination.album(album.id)) {
@@ -728,10 +808,12 @@ struct FeatureCard: View {
             RoundedRectangle(cornerRadius: HomeLayout.coverCornerRadius, style: .continuous)
                 .strokeBorder(usesLightForeground ? Color.clear : Color.primary.opacity(0.08), lineWidth: 0.5)
         )
+        #if os(iOS)
         // Flatten the clipped stack (and the 12-tile collage) into one bitmap.
         // Otherwise each card is a masked offscreen pass the compositor repeats
         // on every frame of a window or presentation transform.
         .drawingGroup()
+        #endif
         .contentShape(Rectangle())
     }
 
@@ -746,7 +828,7 @@ struct FeatureCard: View {
                     ForEach(0..<3, id: \.self) { column in
                         VStack(spacing: gap) {
                             ForEach(0..<4, id: \.self) { row in
-                                CachedAsyncImage(url: collageURLs[(column * 4 + row) % collageURLs.count])
+                                CachedAsyncImage(url: collageURLs[(column * 4 + row) % collageURLs.count], animated: false)
                                     .frame(width: tile, height: tile)
                                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                             }
@@ -792,9 +874,11 @@ struct CoverCardBody: View {
                             .padding(Theme.Spacing.small)
                     }
                 }
+                #if os(iOS)
                 // One bitmap per cover instead of a masked layer stack; the
                 // play control stays outside so it remains a live control.
                 .drawingGroup()
+                #endif
                 .overlay(alignment: .bottomLeading) {
                     if let onPlay {
                         PlayOverlayButton(visible: isHovering, action: onPlay)
@@ -804,8 +888,8 @@ struct CoverCardBody: View {
 
             Text(title)
                 .font(Theme.Typography.body.weight(.medium))
-                .lineLimit(2, reservesSpace: reservesTitleSpace)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1, reservesSpace: true)
+                .truncationMode(.tail)
                 .multilineTextAlignment(.leading)
                 .foregroundStyle(.primary)
                 .frame(maxWidth: flexibleWidth ? .infinity : size, alignment: .leading)
@@ -813,6 +897,7 @@ struct CoverCardBody: View {
                 Text(subtitle)
                     .font(Theme.Typography.caption)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: flexibleWidth ? .infinity : size, alignment: .leading)
             }
