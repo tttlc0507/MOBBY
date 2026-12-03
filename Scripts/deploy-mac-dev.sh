@@ -17,7 +17,7 @@ fi
 source "$ROOT/Scripts/app-identity.sh"
 export CODA_BUILD_BUNDLE_ID="$DEV_BUNDLE_ID"
 bash "$ROOT/Scripts/build-app.sh" "${1:-debug}"
-python3 - "$ROOT" "$IDENTITY" "$DEV_BUNDLE_ID" <<'PY'
+python3 - "$ROOT" "$IDENTITY" "$DEV_BUNDLE_ID" "$APP_NAME" <<'PY'
 import hashlib
 import os
 import plistlib
@@ -28,8 +28,8 @@ import sys
 import tempfile
 import time
 
-root, identity, bundle_id = sys.argv[1:]
-source = root + '/.build/app/Coda.app'
+root, identity, bundle_id, app_name = sys.argv[1:]
+source = root + f'/.build/app/{app_name}.app'
 destination = '/Applications/Coda Dev.app'
 process_pattern = '^/Applications/Coda Dev.app/Contents/MacOS/Coda$'
 

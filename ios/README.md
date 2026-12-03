@@ -1,4 +1,4 @@
-# Coda iOS / iPadOS
+# MOBBY iOS / iPadOS
 
 支持 iOS/iPadOS 16+；使用 Xcode 打开 `CodaIOS.xcworkspace`，选择 `CodaIOS` Scheme。
 

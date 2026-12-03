@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds Coda with SwiftPM and wraps the product into a .app bundle.
+# Builds the Coda SwiftPM product and wraps it as MOBBY.app.
 # Usage: Scripts/build-app.sh [debug|release]
 set -euo pipefail
 
@@ -9,6 +9,7 @@ cd "$ROOT"
 
 CONF="${1:-debug}"
 source "$ROOT/Scripts/app-identity.sh"
+SWIFT_PRODUCT=Coda
 BUNDLE_ID="${CODA_BUILD_BUNDLE_ID:-$BUNDLE_ID}"
 # Version resolution: environment > version.env > defaults.
 ENV_MARKETING_VERSION="${MARKETING_VERSION:-}"
@@ -24,6 +25,11 @@ SPARKLE_PUBLIC_ED_KEY="${CODA_SPARKLE_PUBLIC_ED_KEY:-}"
 
 BUILD_DIR="$ROOT/.build/app"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
+ICON_SOURCE="$ROOT/AppIcon.icon"
+if [ -d "$ICON_SOURCE" ] && ! xcrun --find actool >/dev/null 2>&1; then
+  echo "ERROR: App icon compilation requires Xcode with actool." >&2
+  exit 1
+fi
 
 # ARCHES="arm64 x86_64" builds a universal binary (CI release); default is
 # the host architecture for fast dev loops. Each architecture is built on its
@@ -54,7 +60,7 @@ build_slice() { # [triple] — prints nothing; sets SLICE_BIN_PATH
   local triple_flags=()
   [ -n "${1:-}" ] && triple_flags=(--triple "$1")
   swift build -c "$CONF" ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
-    ${triple_flags[@]+"${triple_flags[@]}"} --product "$APP_NAME"
+    ${triple_flags[@]+"${triple_flags[@]}"} --product "$SWIFT_PRODUCT"
   SLICE_BIN_PATH="$(swift build -c "$CONF" ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
     ${triple_flags[@]+"${triple_flags[@]}"} --show-bin-path)"
 }
@@ -63,7 +69,7 @@ SLICE_BINARIES=()
 if [ -n "${ARCHES:-}" ]; then
   for arch in $ARCHES; do
     build_slice "$arch-apple-macosx"
-    SLICE_BINARIES+=("$SLICE_BIN_PATH/$APP_NAME")
+    SLICE_BINARIES+=("$SLICE_BIN_PATH/$SWIFT_PRODUCT")
     # Resources below use the first slice's tree;
     # every slice carries the same resources.
     BIN_PATH="${BIN_PATH:-$SLICE_BIN_PATH}"
@@ -71,18 +77,18 @@ if [ -n "${ARCHES:-}" ]; then
 else
   build_slice ""
   BIN_PATH="$SLICE_BIN_PATH"
-  SLICE_BINARIES+=("$BIN_PATH/$APP_NAME")
+  SLICE_BINARIES+=("$BIN_PATH/$SWIFT_PRODUCT")
 fi
 
-rm -rf "$BUILD_DIR"
+rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
 if [ "${#SLICE_BINARIES[@]}" -gt 1 ]; then
-  lipo -create "${SLICE_BINARIES[@]}" -output "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+  lipo -create "${SLICE_BINARIES[@]}" -output "$APP_BUNDLE/Contents/MacOS/$SWIFT_PRODUCT"
 else
-  cp "${SLICE_BINARIES[0]}" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+  cp "${SLICE_BINARIES[0]}" "$APP_BUNDLE/Contents/MacOS/$SWIFT_PRODUCT"
 fi
-chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+chmod +x "$APP_BUNDLE/Contents/MacOS/$SWIFT_PRODUCT"
 
 # Embed Sparkle.framework (SwiftPM binary artifact) into Contents/Frameworks.
 SPARKLE_FW="$(find "$ROOT/.build/artifacts" -type d -name 'Sparkle.framework' -path '*macos*' 2>/dev/null | head -n1)"
@@ -107,7 +113,6 @@ find "$BIN_PATH" -maxdepth 1 -name '*.bundle' -not -name '*Tests*' -print0 |
 
 # App icon: compile the Icon Composer bundle into Assets.car and keep the
 # source bundle alongside for Liquid Glass light/dark rendering on macOS 26.
-ICON_SOURCE="$ROOT/AppIcon.icon"
 if [ -d "$ICON_SOURCE" ]; then
   cp -R "$ICON_SOURCE" "$APP_BUNDLE/Contents/Resources/AppIcon.icon"
   # Share the collection and player glyphs with the iPad app.
@@ -149,7 +154,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
         <string>zh-Hans</string>
         <string>en</string>
     </array>
-    <key>CFBundleExecutable</key><string>$APP_NAME</string>
+    <key>CFBundleExecutable</key><string>$SWIFT_PRODUCT</string>
     <key>CFBundleIconName</key><string>AppIcon</string>
     <key>CFBundleIcons</key>
     <dict>
@@ -167,7 +172,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
-    <key>NSHumanReadableCopyright</key><string>© 2026 Coda contributors; based on Kumone © 2026 missuo</string>
+    <key>NSHumanReadableCopyright</key><string>© 2026 MOBBY contributors; based on Coda © 2026 Coda contributors and Kumone © 2026 missuo</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAppTransportSecurity</key>
@@ -185,7 +190,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 PLIST
 
 if [ -n "${ARCHES:-}" ]; then
-  echo "Binary architectures: $(lipo -archs "$APP_BUNDLE/Contents/MacOS/$APP_NAME")"
+  echo "Binary architectures: $(lipo -archs "$APP_BUNDLE/Contents/MacOS/$SWIFT_PRODUCT")"
 fi
 
 # Sparkle must remain completely unconfigured until the owner's key is supplied.

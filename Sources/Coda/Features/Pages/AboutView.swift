@@ -24,15 +24,16 @@ struct AboutSections<LicensesRoute: Hashable>: View {
 
             AboutUpdateRows()
 
-            if let url = info.websiteURL {
-                AboutLinkRow(title: "官网", systemImage: "globe", detail: AppAboutInfo.displayAddress(url), url: url)
+            if let url = URL(string: "https://github.com/Wow-CaiCai/Coda") {
+                AboutLinkRow(title: "上游开源项目", systemImage: "heart",
+                             detail: "Wow-CaiCai/Coda · v0.1.4", url: url)
             }
             if let url = info.repositoryURL {
                 AboutLinkRow(title: "GitHub 仓库", systemImage: "chevron.left.forwardslash.chevron.right",
                              detail: info.repository, url: url)
             }
             if let url = info.communityURL {
-                AboutLinkRow(title: "交流群", systemImage: "bubble.left.and.bubble.right", detail: "Telegram", url: url)
+                AboutLinkRow(title: "Coda 上游交流群", systemImage: "bubble.left.and.bubble.right", detail: "Telegram", url: url)
             }
             if let url = info.issuesURL {
                 AboutLinkRow(title: "问题反馈", systemImage: "exclamationmark.bubble", detail: nil, url: url)
@@ -58,8 +59,8 @@ struct AboutSections<LicensesRoute: Hashable>: View {
             Text("关于")
         } footer: {
             VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
-                Text("Coda 以 GNU AGPL v3.0 开源，使用并参考了多个开源项目。")
-                Text("Coda 是非官方的第三方客户端，与各音乐平台无关。音乐内容与数据均来自当前选择的音乐平台，版权归原权利人所有。")
+                Text("MOBBY 基于 Coda v0.1.4 修改，修改日期为 2026-12-03。按 GNU AGPL v3.0 或更高版本发布和再分发，不提供担保。")
+                Text("MOBBY 是非官方的第三方客户端，与各音乐平台无关。音乐内容与数据均来自当前选择的音乐平台，版权归原权利人所有。")
             }
         }
     }
@@ -176,7 +177,7 @@ private struct AboutLinkRow: View {
     }
 }
 
-/// Coda's own licenses plus the acknowledgement index from ThirdPartyNotices.
+/// MOBBY's licenses plus the acknowledgement index from ThirdPartyNotices.
 struct OpenSourceLicensesView: View {
     private let info = AppAboutInfo()
     private let groups = BundledLegalDocument.thirdPartyNotices.text.map(ThirdPartyNotices.parse) ?? []
@@ -187,7 +188,7 @@ struct OpenSourceLicensesView: View {
         Form {
             Group {
                 Section {
-                    documentRow(.license, title: "Coda", license: "GNU AGPL v3.0")
+                    documentRow(.license, title: "MOBBY", license: "GNU AGPL v3.0")
                     documentRow(.copying, title: "GNU GPL v3.0", license: "LGPL 引用的通用条款")
                     documentRow(.thirdPartyNotices, title: "第三方声明", license: "完整的引用说明与修改记录")
                 } header: {

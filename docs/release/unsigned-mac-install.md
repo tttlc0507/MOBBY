@@ -12,7 +12,7 @@
 也可以在终端移除下载隔离标记后直接打开：
 
 ```sh
-xattr -dr com.apple.quarantine /Applications/Coda.app
+xattr -dr com.apple.quarantine /Applications/MOBBY.app
 ```
 
 This build is ad-hoc signed and not notarized. After the first launch is blocked, open **System Settings → Privacy & Security** and click **Open Anyway**, or run the command above.

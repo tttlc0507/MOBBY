@@ -1,6 +1,6 @@
 // Shared product identity. Do not put signing credentials in this file.
-CODA_APP_NAME = Coda
+CODA_APP_NAME = MOBBY
 CODA_BUNDLE_IDENTIFIER = wow.caicai.coda
 CODA_DEVELOPMENT_BUNDLE_IDENTIFIER = $(CODA_BUNDLE_IDENTIFIER).dev
-CODA_REPOSITORY = Wow-CaiCai/Coda
-CODA_DEVELOPER_NAME = Wow-CaiCai
+CODA_REPOSITORY = tttlc0507/MOBBY
+CODA_DEVELOPER_NAME = MOBBY Contributors

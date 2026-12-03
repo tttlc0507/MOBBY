@@ -17,6 +17,7 @@ Sources/iOS&iPadOS/Config/Generated/
 # Distribution artifacts
 dist/
 *.ipa
+*.app/
 *.dSYM/
 
 # Local credentials and device config (template: .env.example)
