@@ -93,7 +93,7 @@ struct DisclaimerView: View {
         .alert("需要同意免责声明", isPresented: $showsDeclineNotice) {
             Button("返回阅读", role: .cancel) {}
         } message: {
-            Text("同意后才能使用 Coda。如不同意，请关闭并删除本应用。")
+            Text("同意后才能使用 MOBBY。如不同意，请关闭并删除本应用。")
         }
     }
 

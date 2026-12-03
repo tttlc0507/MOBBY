@@ -215,7 +215,7 @@ struct CustomSourcesSection: View {
                 #endif
             }
         } footer: {
-            Text("Coda 不提供、也不推荐任何音源，导入的脚本及其访问的服务由你自行选择并承担责任，请遵守所在地法律法规。")
+            Text("MOBBY 不提供、也不推荐任何音源，导入的脚本及其访问的服务由你自行选择并承担责任，请遵守所在地法律法规。")
         }
         .disabled(presentation.isImporting)
         .onPreferenceChange(SourceRowFrames.self) { rowFrames = $0 }

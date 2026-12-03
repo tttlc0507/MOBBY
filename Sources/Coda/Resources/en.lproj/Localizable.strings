@@ -437,8 +437,8 @@
 "可用" = "Available";
 "正在计算存储空间…" = "Calculating storage…";
 "暂时无法读取设备容量" = "Device capacity is unavailable";
-"Coda 占用" = "Coda Storage";
-"已统计的 Coda 占用" = "Measured Coda Storage";
+"MOBBY 占用" = "MOBBY Storage";
+"已统计的 MOBBY 占用" = "Measured MOBBY Storage";
 "部分存储信息不可用" = "Some storage information is unavailable";
 "其他账号的下载占用 %@。" = "Other accounts’ downloads use %@.";
 "应用数据" = "App Data";
@@ -508,7 +508,7 @@
 "同步目录不可用" = "Sync folder unavailable";
 "等待 iCloud 下载" = "Waiting for iCloud download";
 "同步数据损坏" = "Sync data is damaged";
-"同步数据需要更新版本的 Coda" = "Sync data requires a newer version of Coda";
+"同步数据需要更新版本的 MOBBY" = "Sync data requires a newer version of MOBBY";
 "接续需要登录同一网易云账号" = "Sign in to the same NetEase account to continue playback";
 "iCloud 账号已更改" = "iCloud account changed";
 
@@ -593,7 +593,7 @@
 "播放过渡采样、调试记录与登录诊断，仅用于排查问题。" = "Transition captures, debug traces, and sign-in diagnostics, used only for troubleshooting.";
 "已下载歌曲的索引、歌词与封面，删除下载时一并移除。" = "Index, lyrics, and artwork for downloaded songs, removed along with the downloads.";
 "登录凭据、账号信息与设备标识，退出登录后删除。" = "Sign-in credentials, account info, and device identifier, removed when you sign out.";
-"Coda 程序本身，卸载应用后释放。" = "Coda itself, freed when the app is uninstalled.";
+"MOBBY 程序本身，卸载应用后释放。" = "MOBBY itself, freed when the app is uninstalled.";
 "偏好设置、播放队列与临时文件。" = "Preferences, playback queue, and temporary files.";
 "存储明细" = "Storage Details";
 "歌曲缓存上限" = "Song Cache Limit";
