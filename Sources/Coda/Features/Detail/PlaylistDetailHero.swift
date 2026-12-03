@@ -12,6 +12,7 @@ struct PlaylistHeader<Actions: View>: View {
     let subtitle: String
     let avatarURL: String?
     let metadataText: String
+    var description: String? = nil
     @Binding var filter: String
     @Binding var searchFocused: Bool
     var searchPlaceholder: String = String(localized: "在歌单中搜索")
@@ -22,7 +23,8 @@ struct PlaylistHeader<Actions: View>: View {
         if usesWideDetailHeader {
             IPadDetailHeader(artworkURL: artworkURL, title: title,
                                  subtitle: subtitle, avatarURL: avatarURL,
-                                 metadataText: metadataText, searchText: $filter,
+                                 metadataText: metadataText, description: description,
+                                 searchText: $filter,
                                  searchFocused: $searchFocused, searchPlaceholder: searchPlaceholder,
                                  isLoading: isLoading, actions: actions)
         } else {
@@ -200,6 +202,7 @@ private struct IPadDetailHeader<Actions: View>: View {
     let subtitle: String
     let avatarURL: String?
     let metadataText: String
+    var description: String? = nil
     var circularArtwork = false
     var showsAvatar = true
     var searchText: Binding<String>? = nil
@@ -210,6 +213,7 @@ private struct IPadDetailHeader<Actions: View>: View {
 
     var body: some View {
         MusicLibraryHeaderLayout(title: title, icon: nil, coverURL: artworkURL,
+                                 description: description,
                                  circularCover: circularArtwork, isLoading: isLoading, usesPlaylistActions: true,
                                  searchText: searchText, searchFocused: searchFocused,
                                  searchPlaceholder: searchPlaceholder) {

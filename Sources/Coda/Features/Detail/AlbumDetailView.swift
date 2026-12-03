@@ -182,6 +182,7 @@ struct AlbumDetailView: View {
             subtitle: album.artist?.name ?? String(localized: "专辑"),
             avatarURL: album.artist?.picUrl,
             metadataText: album.publishTime > 0 ? "\(tracks.count) 首歌曲 · \(totalDuration) · \(Formatters.date(fromMS: album.publishTime))" : "\(tracks.count) 首歌曲 · \(totalDuration)",
+            description: album.description?.trimmingCharacters(in: .whitespacesAndNewlines),
             filter: $filter, searchFocused: $searchFocused,
             searchPlaceholder: String(localized: "在专辑中搜索")
         ) {
