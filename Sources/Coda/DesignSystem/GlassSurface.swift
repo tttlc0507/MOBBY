@@ -295,6 +295,256 @@ struct FloatingGlassSurface<S: Shape>: ViewModifier {
     }
 }
 
+#if os(macOS)
+/// Airy, crystal-clear translucent Liquid Glass matching Now Playing's comment
+/// input: preserves vibrant underlying artwork color without dark-mode charcoal
+/// smoke while keeping crisp glass blur, rim highlight, and white-text legibility.
+struct NowPlayingClearGlassSurface<S: InsettableShape>: ViewModifier {
+    let shape: S
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            content
+                .glassEffect(.clear.tint(.white.opacity(0.10)), in: shape)
+                .overlay {
+                    shape
+                        .strokeBorder(.white.opacity(0.24), lineWidth: 0.75)
+                        .allowsHitTesting(false)
+                }
+                .shadow(color: .black.opacity(0.16), radius: 22, y: 8)
+        } else {
+            fallback(content)
+        }
+        #else
+        fallback(content)
+        #endif
+    }
+
+    private func fallback(_ content: Content) -> some View {
+        content
+            .background {
+                shape.fill(.ultraThinMaterial)
+                    .overlay(shape.fill(.white.opacity(0.12)))
+            }
+            .clipShape(shape)
+            .overlay {
+                shape
+                    .strokeBorder(.white.opacity(0.24), lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(0.16), radius: 22, y: 8)
+    }
+}
+
+/// Hosts clear-glass floating panels inside `NowPlayingView` (output devices, track more menu)
+/// so they share P4's luminous airy translucency instead of AppKit's heavy `.darkAqua` popover chrome,
+/// and cleanly absorb outside clicks without leaking to lyrics underneath.
+@MainActor
+final class NowPlayingFloatingPanelController: ObservableObject {
+    struct ActivePanel: Identifiable {
+        let id: String
+        let anchorRect: CGRect
+        let width: CGFloat
+        let content: AnyView
+    }
+
+    @Published private(set) var activePanel: ActivePanel?
+
+    func toggle(id: String, anchorRect: CGRect, width: CGFloat, @ViewBuilder content: () -> some View) {
+        if activePanel?.id == id {
+            dismiss()
+        } else {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                activePanel = ActivePanel(id: id, anchorRect: anchorRect, width: width, content: AnyView(content()))
+            }
+        }
+    }
+
+    func dismiss() {
+        guard activePanel != nil else { return }
+        withAnimation(.easeOut(duration: 0.15)) {
+            activePanel = nil
+        }
+    }
+}
+
+private struct NowPlayingFloatingPanelKey: EnvironmentKey {
+    static let defaultValue: NowPlayingFloatingPanelController? = nil
+}
+
+extension EnvironmentValues {
+    var nowPlayingFloatingPanel: NowPlayingFloatingPanelController? {
+        get { self[NowPlayingFloatingPanelKey.self] }
+        set { self[NowPlayingFloatingPanelKey.self] = newValue }
+    }
+}
+
+struct NowPlayingFloatingPanelLayer: View {
+    @ObservedObject var controller: NowPlayingFloatingPanelController
+    let containerSize: CGSize
+    @State private var measuredHeight: CGFloat = 280
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if let panel = controller.activePanel {
+                // Swallow outside clicks cleanly so dismissing a panel never triggers lyric seeks.
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { controller.dismiss() }
+                    .accessibilityHidden(true)
+
+                let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+                let horizontalMargin: CGFloat = 16
+                let x = min(
+                    max(horizontalMargin, panel.anchorRect.midX - panel.width * 0.5),
+                    max(horizontalMargin, containerSize.width - panel.width - horizontalMargin)
+                )
+                let preferredY = panel.anchorRect.minY - measuredHeight - 10
+                let y = max(18, min(preferredY, max(18, containerSize.height - measuredHeight - 18)))
+
+                panel.content
+                    .frame(width: panel.width)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .modifier(NowPlayingClearGlassSurface(shape: shape))
+                    .blocksTouchPassThrough(in: shape)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                        if h > 0 { measuredHeight = h }
+                    }
+                    .offset(x: x, y: y)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
+                    .id(panel.id)
+            }
+        }
+        .frame(width: containerSize.width, height: containerSize.height, alignment: .topLeading)
+    }
+}
+
+/// Tracks open macOS popovers so a click outside a popover (e.g. on the Now
+/// Playing lyrics column) only dismisses the popover instead of also firing
+/// underlying buttons like tap-to-seek.
+@MainActor
+final class ActivePopoverGuard: ObservableObject {
+    static let shared = ActivePopoverGuard()
+    @Published private(set) var blocksBackgroundClicks = false
+
+    private var openPopovers: Set<ObjectIdentifier> = []
+    private var releaseTask: Task<Void, Never>?
+
+    func register(_ id: ObjectIdentifier) {
+        releaseTask?.cancel()
+        releaseTask = nil
+        openPopovers.insert(id)
+        if !blocksBackgroundClicks {
+            blocksBackgroundClicks = true
+        }
+    }
+
+    func unregister(_ id: ObjectIdentifier) {
+        guard openPopovers.remove(id) != nil else { return }
+        guard openPopovers.isEmpty else { return }
+        releaseTask?.cancel()
+        // Keep the click shield active briefly so the mouseDown/mouseUp pair
+        // that dismissed the transient NSPopover cannot leak through to lyrics.
+        releaseTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            guard !Task.isCancelled, let self, self.openPopovers.isEmpty else { return }
+            self.blocksBackgroundClicks = false
+        }
+    }
+}
+
+/// Transparent AppKit click absorber placed over Now Playing while a popover
+/// is open so outside clicks strictly dismiss the popover without seeking.
+struct PopoverClickShield: NSViewRepresentable {
+    func makeNSView(context: Context) -> ShieldView { ShieldView() }
+    func updateNSView(_ nsView: ShieldView, context: Context) {}
+
+    final class ShieldView: NSView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {}
+        override func mouseUp(with event: NSEvent) {}
+        override func rightMouseDown(with event: NSEvent) {}
+        override func rightMouseUp(with event: NSEvent) {}
+    }
+}
+
+/// Keeps an `NSPopover`'s AppKit glass appearance aligned with the presenting
+/// SwiftUI `colorScheme` (e.g. dark glass inside the always-dark Now Playing page
+/// even while the system is in Light Mode), and reports open state to
+/// `ActivePopoverGuard`.
+struct PopoverAppearanceSync: NSViewRepresentable {
+    let colorScheme: ColorScheme
+
+    func makeNSView(context: Context) -> AppearanceHost {
+        let view = AppearanceHost()
+        view.isDark = colorScheme == .dark
+        return view
+    }
+
+    func updateNSView(_ view: AppearanceHost, context: Context) {
+        view.isDark = colorScheme == .dark
+        view.applyAppearance()
+    }
+
+    final class AppearanceHost: NSView {
+        var isDark = false
+        private var closeObserver: NSObjectProtocol?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let observer = closeObserver {
+                NotificationCenter.default.removeObserver(observer)
+                closeObserver = nil
+            }
+            let id = ObjectIdentifier(self)
+            if let window {
+                applyAppearance()
+                ActivePopoverGuard.shared.register(id)
+                closeObserver = NotificationCenter.default.addObserver(
+                    forName: NSWindow.willCloseNotification,
+                    object: window,
+                    queue: .main
+                ) { _ in
+                    MainActor.assumeIsolated {
+                        ActivePopoverGuard.shared.unregister(id)
+                    }
+                }
+            } else {
+                ActivePopoverGuard.shared.unregister(id)
+            }
+        }
+
+        deinit {
+            if let observer = closeObserver {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            let id = ObjectIdentifier(self)
+            Task { @MainActor in
+                ActivePopoverGuard.shared.unregister(id)
+            }
+        }
+
+        func applyAppearance() {
+            guard let window else { return }
+            let target: NSAppearance.Name = isDark ? .darkAqua : .aqua
+            if window.appearance?.name != target {
+                window.appearance = NSAppearance(named: target)
+            }
+        }
+    }
+}
+
+extension View {
+    func syncPopoverAppearance(to colorScheme: ColorScheme) -> some View {
+        self
+            .preferredColorScheme(colorScheme)
+            .background(PopoverAppearanceSync(colorScheme: colorScheme))
+    }
+}
+#endif
+
 extension View {
     /// Floating chrome over scrolling content must own every touch inside its
     /// outline. The legacy glass material ignores hits, and on iOS 16/17 a bare

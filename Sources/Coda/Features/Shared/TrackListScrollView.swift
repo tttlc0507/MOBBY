@@ -282,6 +282,7 @@ struct MusicLibraryHeaderLayout<Eyebrow: View, Metadata: View, Actions: View>: V
     @State private var measuredWidth: CGFloat = 0
     @Environment(\.musicLibraryContentWidth) private var contentWidth
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.colorScheme) private var colorScheme
 
     // The split-view width is supplied only on iPad. Other navigation hosts
     // must use this header's actual proposal, never the environment's infinity.
@@ -442,23 +443,37 @@ struct MusicLibraryHeaderLayout<Eyebrow: View, Metadata: View, Actions: View>: V
     @ViewBuilder
     private var descriptionButton: some View {
         if !isLoading, let description, !description.isEmpty {
+            let compacted = description
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
             Button { showDescription = true } label: {
-                Text(description.replacingOccurrences(of: "\n", with: " "))
-                    .font(Theme.Typography.body)
+                Text(compacted)
+                    .font(hasPlaylistActions ? .system(size: 13) : Theme.Typography.body)
+                    .lineSpacing(hasPlaylistActions ? 3 : 0)
                     .foregroundStyle(.secondary)
-                    .lineLimit(isNarrow ? 2 : 1)
+                    .lineLimit(hasPlaylistActions ? (isNarrow ? 2 : 3) : (isNarrow ? 2 : 1))
                     .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: hasPlaylistActions ? 560 : .infinity, alignment: .leading)
+                    .padding(.top, hasPlaylistActions ? 4 : 0)
             }
             .buttonStyle(.plain)
+            #if os(macOS)
+            .help("查看完整简介")
+            #endif
             .popover(isPresented: $showDescription, arrowEdge: .bottom) {
                 ScenePreservingScrollView {
                     Text(description)
                         .font(Theme.Typography.secondary)
+                        .lineSpacing(4)
                         .padding(Theme.Spacing.phonePage)
-                        .frame(maxWidth: 380, alignment: .leading)
+                        .frame(maxWidth: 400, alignment: .leading)
                 }
                 .frame(maxHeight: 400)
+                #if os(macOS)
+                .syncPopoverAppearance(to: colorScheme)
+                #endif
             }
         }
     }

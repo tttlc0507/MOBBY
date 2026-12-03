@@ -2,10 +2,19 @@ import SwiftUI
 
 enum SidebarLayout {
     static let outerInset: CGFloat = 8
+    #if os(macOS)
+    static let rowInset: CGFloat = 10
+    static let rowPadding: CGFloat = 10
+    static let contentInset = rowInset + rowPadding
+    static let hitSize: CGFloat = 30
+    /// Top clearance inside the floating sidebar so macOS traffic lights sit cleanly inside it.
+    static let trafficLightsClearance: CGFloat = 46
+    #else
     static let rowInset: CGFloat = 16
     static let rowPadding: CGFloat = 12
     static let contentInset = rowInset + rowPadding
     static let hitSize: CGFloat = 44
+    #endif
 }
 
 struct SidebarView: View {
@@ -14,8 +23,13 @@ struct SidebarView: View {
 
     @EnvironmentObject private var account: AccountStore
     @ObservedObject private var accountManager = MusicAccountManager.shared
+    #if os(macOS)
+    @ScaledMetric(relativeTo: .body) private var identityTextSize: CGFloat = 12.5
+    @ScaledMetric(relativeTo: .caption) private var sectionTextSize: CGFloat = 11
+    #else
     @ScaledMetric(relativeTo: .headline) private var identityTextSize: CGFloat = 14
     @ScaledMetric(relativeTo: .title2) private var sectionTextSize: CGFloat = 20
+    #endif
     @State private var showNewPlaylist = false
     @State private var newPlaylistName = ""
     @State private var showAccountSwitcher = false
@@ -28,23 +42,51 @@ struct SidebarView: View {
     private var sections: some View {
         Group {
             SidebarSection {
+                #if os(macOS)
+                row(.home, title: "推荐", icon: "house")
+                // One 探索 entry, as in the tab bar: search with the 精选 shelves under it.
+                row(.search, title: "探索", icon: "magnifyingglass")
+                row(.account, title: "账户", icon: "person.crop.circle")
+                #else
                 row(.home, title: "推荐", icon: "house.fill")
                 // One 探索 entry, as in the tab bar: search with the 精选 shelves under it.
                 row(.search, title: "探索", icon: "magnifyingglass")
                 row(.account, title: "账户", icon: "person.crop.circle")
+                #endif
             } header: {
                 sectionTitle("音乐")
             }
 
             if !account.hasAuthCookie && account.provider.supports(.downloads) {
                 SidebarSection {
+                    #if os(macOS)
+                    row(.downloaded, title: "已下载", icon: "arrow.down.circle")
+                    #else
                     row(.downloaded, title: "已下载", icon: "arrow.down.circle.fill")
+                    #endif
                 } header: {
                     sectionTitle("我的")
                 }
             }
             if account.hasAuthCookie {
                 SidebarSection {
+                    #if os(macOS)
+                    if account.provider == .netease || account.likedSongsPlaylist != nil {
+                        row(.likedSongs, title: "我喜欢的音乐", icon: "heart")
+                    }
+                    if account.provider.supports(.downloads) {
+                        row(.downloaded, title: "已下载", icon: "arrow.down.circle")
+                    }
+                    if account.provider.supports(.recentPlays) {
+                        row(.recents, title: "最近播放", icon: "clock")
+                    }
+                    if account.provider.supports(.collectionAlbums) || account.provider.supports(.collectionArtists) {
+                        row(.collections, title: "我的收藏", icon: "star")
+                    }
+                    if account.provider.supports(.cloud) {
+                        row(.cloud, title: "音乐云盘", icon: "icloud")
+                    }
+                    #else
                     if account.provider == .netease || account.likedSongsPlaylist != nil {
                         row(.likedSongs, title: "我喜欢的音乐", icon: "heart.fill")
                     }
@@ -60,6 +102,7 @@ struct SidebarView: View {
                     if account.provider.supports(.cloud) {
                         row(.cloud, title: "音乐云盘", icon: "icloud.fill")
                     }
+                    #endif
                 } header: {
                     sectionTitle("我的")
                 }
@@ -76,10 +119,17 @@ struct SidebarView: View {
                             Button {
                                 showNewPlaylist = true
                             } label: {
+                                #if os(macOS)
+                                Image(systemName: "plus")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .frame(width: 22, height: 22)
+                                    .contentShape(Rectangle())
+                                #else
                                 Image(systemName: "plus")
                                     .font(.system(size: 16, weight: .medium))
                                     .frame(width: SidebarLayout.hitSize, height: SidebarLayout.hitSize)
                                     .contentShape(Rectangle())
+                                #endif
                             }
                             .buttonStyle(.plain)
                             .foregroundStyle(.secondary)
@@ -113,6 +163,34 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            #if os(macOS)
+            Color.clear
+                .frame(height: SidebarLayout.trafficLightsClearance)
+
+            ScrollView(showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    sections
+                }
+                // The selection highlight slides between rows (matchedGeometryEffect in SidebarRowStyle).
+                .animation(reduceMotion ? nil : AppAnimation.snappy, value: selection)
+                .padding(.horizontal, SidebarLayout.rowInset)
+                .padding(.top, 2)
+                .padding(.bottom, 12)
+            }
+
+            Divider()
+                .opacity(0.35)
+                .padding(.horizontal, 12)
+
+            HStack(spacing: 6) {
+                platformMenu
+                Spacer(minLength: 0)
+                settingsButton
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 10)
+            .padding(.vertical, 8)
+            #else
             HStack(spacing: 4) {
                 platformMenu
                 Spacer(minLength: 0)
@@ -133,6 +211,7 @@ struct SidebarView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 16)
             }
+            #endif
         }
         .frame(maxWidth: .infinity)
         .frame(maxHeight: .infinity)
@@ -184,7 +263,11 @@ struct SidebarView: View {
         .accessibilityLabel("切换账号")
         .accessibilityValue(Text(currentIdentity.accessibilityText))
         .accessibilityIdentifier("sidebarPlatformMenu")
+        #if os(macOS)
+        .popover(isPresented: $showAccountSwitcher, arrowEdge: .top) { accountSwitcher }
+        #else
         .popover(isPresented: $showAccountSwitcher, arrowEdge: .bottom) { accountSwitcher }
+        #endif
         .task(id: "\(accountManager.currentID ?? "guest")|\(currentAccount?.credentials.hashValue ?? 0)") {
             try? accountManager.rememberCurrent()
             if let current = currentAccount { await accountManager.refreshStatus(of: current) }
@@ -266,9 +349,70 @@ struct SidebarView: View {
 
     /// Mirrors the settings account card, laid out horizontally:
     /// avatar, then platform with validity dot, then nickname · membership.
+    @ViewBuilder
     private func identityRow(_ identity: SidebarIdentity, showsSpinner: Bool, showsChevron: Bool = false) -> some View {
+        #if os(macOS)
+        if showsChevron {
+            // Compact Apple Music–style profile footer pinned to the bottom of the sidebar.
+            HStack(spacing: 8) {
+                sidebarAvatar(identity, size: 26)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 5) {
+                        Text(identity.isGuest ? identity.provider.name : (identity.nickname.isEmpty ? identity.provider.name : identity.nickname))
+                            .font(.system(size: identityTextSize, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(1)
+                        Group {
+                            if showsSpinner {
+                                ProgressView().controlSize(.mini)
+                            } else if !identity.isGuest {
+                                AccountValidityBadge(status: identity.validity)
+                            }
+                        }
+                        .frame(height: 10)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    HStack(spacing: 0) {
+                        if identity.isGuest {
+                            Text("游客").foregroundStyle(.secondary).lineLimit(1)
+                        } else {
+                            Text(identity.provider.name)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            if let membership = identity.membership {
+                                Text(" · ").foregroundStyle(.tertiary)
+                                Text(membership)
+                                    .foregroundStyle(identity.isMember ? Theme.accent.opacity(0.85) : .secondary)
+                                    .lineLimit(1)
+                                    .layoutPriority(1)
+                            }
+                        }
+                    }
+                    .font(.system(size: 10.5))
+                }
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(isHoveringIdentity ? 0.045 : 0))
+            )
+        } else {
+            standardIdentityRow(identity, showsSpinner: showsSpinner, showsChevron: false)
+        }
+        #else
+        standardIdentityRow(identity, showsSpinner: showsSpinner, showsChevron: showsChevron)
+        #endif
+    }
+
+    private func standardIdentityRow(_ identity: SidebarIdentity, showsSpinner: Bool, showsChevron: Bool = false) -> some View {
         HStack(spacing: 10) {
-            sidebarAvatar(identity)
+            sidebarAvatar(identity, size: 40)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(identity.provider.name)
@@ -316,25 +460,25 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func sidebarAvatar(_ identity: SidebarIdentity) -> some View {
+    private func sidebarAvatar(_ identity: SidebarIdentity, size: CGFloat = 40) -> some View {
         if identity.isGuest {
             ZStack {
                 Circle().strokeBorder(.secondary.opacity(0.35), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
                 Image(systemName: "person.fill")
-                    .font(.system(size: 17))
+                    .font(.system(size: size * 0.44))
                     .foregroundStyle(.tertiary)
             }
-            .frame(width: 40, height: 40)
+            .frame(width: size, height: size)
         } else {
             CachedAsyncImage(url: identity.avatarURL.flatMap { $0.isEmpty ? nil : URL(string: $0) }) {
                 ZStack {
                     Circle().fill(.quaternary.opacity(0.5))
                     Text(String(identity.nickname.prefix(1)))
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: size * 0.42, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(width: 40, height: 40)
+            .frame(width: size, height: size)
             .clipShape(Circle())
         }
     }
@@ -364,7 +508,11 @@ struct SidebarView: View {
             selection = .settings
             if !reduceMotion { gearTurns += 1 }
         } label: { settingsIcon }
+        #if os(macOS)
+        .buttonStyle(SidebarSettingsButtonStyle(isSelected: selection == .settings))
+        #else
         .buttonStyle(SidebarSettingsButtonStyle())
+        #endif
         .tint(Theme.accent)
         .accessibilityLabel("设置")
         .accessibilityIdentifier("sidebarSettingsButton")
@@ -372,23 +520,47 @@ struct SidebarView: View {
 
     private var settingsIcon: some View {
         Image(systemName: "gearshape")
+            #if os(macOS)
+            .font(.system(size: 14, weight: .regular))
+            #else
             .font(.system(size: 16))
+            #endif
             // Half a turn lands the symmetric gear back on its resting outline.
             .rotationEffect(.degrees(gearTurns * 180))
             .animation(.spring(response: 0.55, dampingFraction: 0.8), value: gearTurns)
+            #if os(macOS)
+            .frame(width: 28, height: 28)
+            #else
             .frame(width: SidebarLayout.hitSize, height: 56)
+            #endif
             .contentShape(Rectangle())
     }
 
     private func sectionTitle(_ title: LocalizedStringKey) -> some View {
         Text(title)
+            #if os(macOS)
+            .font(.system(size: sectionTextSize, weight: .semibold))
+            .foregroundStyle(.secondary)
+            #else
             .font(.system(size: sectionTextSize, weight: .bold))
             .foregroundStyle(.primary)
+            #endif
             .accessibilityAddTraits(.isHeader)
     }
 
     private func row(_ item: SidebarItem, title: LocalizedStringKey, icon: String) -> some View {
-        SidebarRow(title: Text(title), iconSize: 22, isSelected: selection == item, highlight: selectionHighlight) {
+        let isSelected = selection == item
+        #if os(macOS)
+        return SidebarRow(title: Text(title), iconSize: 18, isSelected: isSelected, highlight: selectionHighlight) {
+            selection = item
+            if item == .search { onSearchSelected() }
+        } icon: {
+            Image(systemName: icon)
+                .font(.system(size: 14.5, weight: .regular))
+                .foregroundStyle(isSelected ? Theme.accent : .primary)
+        }
+        #else
+        return SidebarRow(title: Text(title), iconSize: 22, isSelected: isSelected, highlight: selectionHighlight) {
             selection = item
             if item == .search { onSearchSelected() }
         } icon: {
@@ -397,16 +569,23 @@ struct SidebarView: View {
                 .scaledToFit()
                 .foregroundStyle(Theme.accent)
         }
+        #endif
     }
 
     private func playlistRow(_ playlist: PlaylistSummary) -> some View {
+        #if os(macOS)
+        let iconSize: CGFloat = 18
+        let cornerRadius: CGFloat = 4.5
+        #else
         let iconSize: CGFloat = 24
+        let cornerRadius: CGFloat = 6
+        #endif
         return SidebarRow(title: Text(playlist.name), iconSize: iconSize, isSelected: selection == .playlist(playlist.id), highlight: selectionHighlight) {
             selection = .playlist(playlist.id)
         } icon: {
             PlaylistArtwork(playlist: playlist, pixelSize: 64, animated: false)
                 .frame(width: iconSize, height: iconSize)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         }
         .contextMenu {
             Button("播放") {
@@ -454,14 +633,27 @@ struct SidebarView: View {
 }
 
 private struct SidebarSettingsButtonStyle: ButtonStyle {
+    var isSelected = false
+    @State private var isHovered = false
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            #if os(macOS)
+            .foregroundStyle(isSelected ? Theme.accent : (isHovered ? .primary : .secondary))
+            .background {
+                Circle()
+                    .fill(Color.primary.opacity(configuration.isPressed ? 0.10 : isHovered ? 0.05 : 0))
+                    .frame(width: 28, height: 28)
+            }
+            .onHover { isHovered = $0 }
+            #else
             .foregroundStyle(.tint)
             .background {
                 Circle()
                     .fill(Color.primary.opacity(configuration.isPressed ? 0.08 : 0))
                     .frame(width: SidebarLayout.hitSize, height: SidebarLayout.hitSize)
             }
+            #endif
     }
 }
 
@@ -470,12 +662,21 @@ private struct SidebarSection<Content: View, Header: View>: View {
     @ViewBuilder var header: () -> Header
 
     var body: some View {
+        #if os(macOS)
+        VStack(alignment: .leading, spacing: 3) {
+            header()
+                .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
+                .padding(.horizontal, SidebarLayout.rowPadding)
+            VStack(spacing: 1, content: content)
+        }
+        #else
         VStack(alignment: .leading, spacing: 8) {
             header()
                 .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                 .padding(.horizontal, SidebarLayout.rowPadding)
             VStack(spacing: 2, content: content)
         }
+        #endif
     }
 }
 
@@ -487,7 +688,11 @@ private struct SidebarRow<Icon: View>: View {
     let action: () -> Void
     @ViewBuilder var icon: () -> Icon
 
+    #if os(macOS)
+    @ScaledMetric(relativeTo: .body) private var textSize: CGFloat = 13
+    #else
     @ScaledMetric(relativeTo: .body) private var textSize: CGFloat = 16
+    #endif
     @ScaledMetric(relativeTo: .body) private var iconScale: CGFloat = 1
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
@@ -499,6 +704,22 @@ private struct SidebarRow<Icon: View>: View {
             bounceIcon()
             action()
         } label: {
+            #if os(macOS)
+            HStack(spacing: 9) {
+                icon()
+                    .frame(width: 20, height: iconSize)
+                    .scaleEffect(iconBounce)
+                    .accessibilityHidden(true)
+                title
+                    .font(.system(size: textSize, weight: isSelected ? .medium : .regular))
+                    .foregroundStyle(isSelected ? Theme.accent : .primary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, SidebarLayout.rowPadding)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, minHeight: SidebarLayout.hitSize, alignment: .leading)
+            .contentShape(Rectangle())
+            #else
             HStack(spacing: SidebarLayout.rowPadding) {
                 icon()
                     .frame(width: iconSize * iconScale, height: iconSize * iconScale)
@@ -513,6 +734,7 @@ private struct SidebarRow<Icon: View>: View {
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: SidebarLayout.hitSize, alignment: .leading)
             .contentShape(Rectangle())
+            #endif
         }
         .buttonStyle(SidebarRowStyle(isSelected: isSelected, isHovered: isHovered, highlight: highlight, reduceMotion: reduceMotion))
         // Pointer hover on Mac and on iPad with a trackpad or mouse.
@@ -540,21 +762,30 @@ private struct SidebarRowStyle: ButtonStyle {
     let isHovered: Bool
     let highlight: Namespace.ID
     let reduceMotion: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     func makeBody(configuration: Configuration) -> some View {
+        #if os(macOS)
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let selectedOpacity = colorScheme == .dark ? 0.12 : 0.065
+        let hoverOpacity = colorScheme == .dark ? 0.06 : 0.035
+        #else
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let selectedOpacity = 0.10
+        let hoverOpacity = 0.05
+        #endif
         configuration.label
             .background {
                 ZStack {
                     if isSelected {
                         // One highlight shared by all rows, so it slides to the new selection.
-                        shape.fill(Color.primary.opacity(0.10))
+                        shape.fill(Color.primary.opacity(selectedOpacity))
                             .matchedGeometryEffect(id: "sidebarSelection", in: highlight)
                     }
-                    shape.fill(Color.primary.opacity(configuration.isPressed ? 0.08 : isHovered && !isSelected ? 0.05 : 0))
+                    shape.fill(Color.primary.opacity(configuration.isPressed ? 0.08 : isHovered && !isSelected ? hoverOpacity : 0))
                 }
             }
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
             .animation(reduceMotion ? nil : AppAnimation.snappy, value: configuration.isPressed)
     }
 }

@@ -498,9 +498,11 @@ private struct DesktopColumnContent<Content: View>: View {
 }
 
 struct DesktopFloatingSurface: ViewModifier {
+    var cornerRadius: CGFloat = 26
+
     func body(content: Content) -> some View {
         content.modifier(FloatingGlassSurface(
-            shape: RoundedRectangle(cornerRadius: 26, style: .continuous)))
+            shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)))
     }
 }
 

@@ -121,6 +121,15 @@ enum Theme {
         /// Row height for a shelf of cover cards: artwork, then up to two lines
         /// of title and one of subtitle.
         static let coverShelfHeight: CGFloat = cardSize + 96
+        #if os(macOS)
+        static let sidebarWidth: CGFloat = 232
+        static let playerBarHeight: CGFloat = 52
+        static let playerBarHorizontalMargin: CGFloat = 24
+        static let playerBarProgressMinimumWidth: CGFloat = 520
+        /// Gap between the floating player bar and the window's bottom edge.
+        /// Must match the bar's own `.padding(.bottom,)` in PlayerBar.
+        static let playerBarBottomMargin: CGFloat = 14
+        #else
         static let sidebarWidth: CGFloat = 332
         static let playerBarHeight: CGFloat = 64
         static let playerBarHorizontalMargin: CGFloat = 16
@@ -128,6 +137,7 @@ enum Theme {
         /// Gap between the floating player bar and the window's bottom edge.
         /// Must match the bar's own `.padding(.bottom,)` in PlayerBar.
         static let playerBarBottomMargin: CGFloat = 10
+        #endif
         /// Bottom inset pages need so scrolled content clears the floating bar.
         static var playerChromeClearance: CGFloat { playerBarHeight + playerBarBottomMargin }
         /// Extra breathing margin for scrollable content clearing chrome.

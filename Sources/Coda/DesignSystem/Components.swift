@@ -278,9 +278,11 @@ struct PlayerSlider: View {
     var fillColor: Color = .white
     var trackColor: Color = .white.opacity(NowPlayingSliderStyle.trackOpacity)
     var trackHeight: CGFloat = NowPlayingSliderStyle.trackHeight
+    var alwaysShowThumb: Bool = false
     var onChanged: (Double) -> Void
     var onEnded: (Double) -> Void = { _ in }
     var onCancelled: () -> Void = { }
+    var onDraggingChanged: ((Bool) -> Void)? = nil
 
     @State private var isHovering = false
     @State private var isDragging = false
@@ -294,7 +296,7 @@ struct PlayerSlider: View {
                 trackHeight: trackHeight,
                 thumbDiameter: isDragging ? NowPlayingSliderStyle.draggingThumbDiameter
                     : NowPlayingSliderStyle.hoveringThumbDiameter,
-                showsThumb: isDragging || isHovering
+                showsThumb: alwaysShowThumb || isDragging || isHovering
             )
             .contentShape(Rectangle())
             #if os(macOS)
@@ -343,6 +345,9 @@ struct PlayerSlider: View {
             #endif
         }
         .onHover { isHovering = $0 }
+        .onChange(of: isDragging) { dragging in
+            onDraggingChanged?(dragging)
+        }
         .onChange(of: gestureIsActive) { active in
             guard !active else { return }
             DispatchQueue.main.async {

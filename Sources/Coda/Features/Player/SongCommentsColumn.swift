@@ -265,12 +265,19 @@ struct SongCommentsColumn: View {
                 }
                 HStack(alignment: .bottom, spacing: Theme.Spacing.control) {
                     TextField("写下你的感受…", text: $model.draft, axis: .vertical)
+                        .textFieldStyle(.plain)
                         .font(Theme.Typography.body)
+                        .foregroundStyle(.white)
                         .lineLimit(1...4)
                         .focused($isComposing)
                         .disabled(model.isSubmitting)
-                        .padding(Theme.Spacing.control)
-                        .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(.white.opacity(isComposing ? 0.28 : 0.14), lineWidth: 0.75)
+                        )
                     Button {
                         Task {
                             if await model.send() {
@@ -281,9 +288,9 @@ struct SongCommentsColumn: View {
                     } label: {
                         Group {
                             if model.isSubmitting { ProgressView().tint(.white) }
-                            else { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)) }
+                            else { Image(systemName: "arrow.up").font(.system(size: 15, weight: .bold)) }
                         }
-                        .frame(width: 42, height: 42)
+                        .frame(width: 38, height: 38)
                         .background(.white.opacity(0.15), in: Circle())
                     }
                     .buttonStyle(.plain)

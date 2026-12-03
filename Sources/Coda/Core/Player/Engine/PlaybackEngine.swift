@@ -999,6 +999,7 @@ final class PlaybackEngine: @unchecked Sendable {
         // the drain skips this: the ride simply carries on gliding.)
         for state in deckStates.values { settleRideLocked(state) }
         if engine.isRunning { engine.pause() }
+        stopClockTimerLocked()
     }
 
     /// How long the engine keeps rendering after the nodes are paused: the
@@ -1054,6 +1055,7 @@ final class PlaybackEngine: @unchecked Sendable {
             return
         }
         isPaused = false
+        startClockTimerLocked()
         // `startNodeIfNeededLocked`, not a bare `play()`: the engine may have
         // only just restarted, which is the window where `play()` raises "did
         // not see an IO cycle" and has to be retried.
@@ -3989,7 +3991,7 @@ final class PlaybackEngine: @unchecked Sendable {
     private func startClockTimerLocked() {
         guard clockTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 0.5, repeating: 0.5, leeway: .milliseconds(100))
+        timer.schedule(deadline: .now() + 1.0, repeating: 1.0, leeway: .milliseconds(200))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
             // Ahead of the pause guard: a gapless arm outside any transition
@@ -4003,6 +4005,11 @@ final class PlaybackEngine: @unchecked Sendable {
         }
         timer.resume()
         clockTimer = timer
+    }
+
+    private func stopClockTimerLocked() {
+        clockTimer?.cancel()
+        clockTimer = nil
     }
 
     // MARK: - File scheduling (locked)

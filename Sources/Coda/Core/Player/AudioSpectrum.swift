@@ -52,7 +52,40 @@ final class AudioSpectrum {
     /// keeps alive on its own until it is finalized.
     private var store = SpectrumStore()
     #endif
+    private nonisolated let consumerState = OSAllocatedUnfairLock(initialState: 0)
     private init() {}
+
+    /// RAII token that keeps real-time audio FFT analysis enabled only while a
+    /// visible UI consumer (fluid background or track-list bars) actually reads it.
+    /// Dropping the token (including on view deinit) automatically pauses FFT work
+    /// so background listening incurs zero extra DSP cost.
+    final class ConsumerToken: @unchecked Sendable {
+        private let onRelease: @Sendable () -> Void
+        init(onRelease: @escaping @Sendable () -> Void) { self.onRelease = onRelease }
+        deinit { onRelease() }
+    }
+
+    func acquireConsumer() -> ConsumerToken {
+        let nowEnabled = consumerState.withLock { count -> Bool in
+            count += 1
+            return count > 0
+        }
+        store.setEnabled(nowEnabled)
+        return ConsumerToken { [weak self] in
+            guard let self else { return }
+            let stillEnabled = self.consumerState.withLock { count -> Bool in
+                count = max(0, count - 1)
+                return count > 0
+            }
+            #if os(macOS)
+            self.store.setEnabled(stillEnabled)
+            #else
+            Task { @MainActor [weak self] in
+                self?.store.setEnabled(stillEnabled)
+            }
+            #endif
+        }
+    }
 
     /// True while the tap is actually delivering samples for the current track.
     var isLive: Bool { store.isLive }
@@ -111,6 +144,8 @@ final class AudioSpectrum {
     /// The streaming player delivers decoded PCM directly, including cached files.
     func makeStreamingSink() -> (AVAudioPCMBuffer) -> Void {
         let sink = SpectrumStore()
+        let active = consumerState.withLock { $0 > 0 }
+        sink.setEnabled(active)
         store = sink
         tapState = .tapped
         return { buffer in sink.ingest(buffer) }
@@ -125,7 +160,9 @@ final class AudioSpectrum {
         #if os(macOS)
         store.reset()
         #else
-        store = SpectrumStore()
+        let next = SpectrumStore()
+        next.setEnabled(consumerState.withLock { $0 > 0 })
+        store = next
         #endif
     }
 
@@ -211,6 +248,8 @@ private final class SpectrumStore: @unchecked Sendable {
     private let levels: UnsafeMutablePointer<Float>
     /// Whether the tap has produced audio recently.
     private let liveFlag: UnsafeMutablePointer<Int32>
+    /// Lock-free gate: 0 skips FFT/onset computation completely when no UI consumer is visible.
+    private let enabledFlag: UnsafeMutablePointer<Int32>
 
     /// Scratch buffers — preallocated because the audio thread must not malloc.
     private let window: UnsafeMutablePointer<Float>
@@ -252,6 +291,8 @@ private final class SpectrumStore: @unchecked Sendable {
         levels.initialize(repeating: 0, count: Self.totalBands)
         liveFlag = .allocate(capacity: 1)
         liveFlag.initialize(to: 0)
+        enabledFlag = .allocate(capacity: 1)
+        enabledFlag.initialize(to: 0)
         window = .allocate(capacity: n)
         mono = .allocate(capacity: n)
         ring = .allocate(capacity: n)
@@ -287,6 +328,7 @@ private final class SpectrumStore: @unchecked Sendable {
         detectors.deallocate()
         levels.deallocate()
         liveFlag.deallocate()
+        enabledFlag.deallocate()
         window.deallocate()
         mono.deallocate()
         ring.deallocate()
@@ -301,6 +343,10 @@ private final class SpectrumStore: @unchecked Sendable {
     }
 
     var isLive: Bool { liveFlag.pointee != 0 }
+
+    func setEnabled(_ enabled: Bool) {
+        enabledFlag.pointee = enabled ? 1 : 0
+    }
 
     func level(at index: Int) -> Float {
         guard index >= 0, index < Self.totalBands else { return 0 }
@@ -333,6 +379,7 @@ private final class SpectrumStore: @unchecked Sendable {
     /// first buffer of the list either way, which is the left channel there and
     /// the interleaved frames if the format ever changes under us.
     func ingest(_ buffer: AVAudioPCMBuffer) {
+        guard enabledFlag.pointee != 0 else { return }
         adoptIfNeeded(buffer.format.streamDescription.pointee)
         process(buffer.mutableAudioBufferList, frames: Int(buffer.frameLength))
     }

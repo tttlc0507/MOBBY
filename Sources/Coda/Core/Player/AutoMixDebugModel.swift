@@ -587,13 +587,17 @@ final class AutoMixDebugModel: ObservableObject {
 
     private init() {}
 
+    var onActiveChanged: (() -> Void)?
+
     func activate() {
         isActive = true
         snapshot = live
+        onActiveChanged?()
     }
 
     func deactivate() {
         isActive = false
+        onActiveChanged?()
     }
 
     private func publish() {

@@ -4,11 +4,412 @@ import SwiftUI
 #if os(macOS)
 struct PlayerBar: View {
     var body: some View {
-        DockedPlayerBar()
-            .modifier(DesktopFloatingSurface())
-            .modifier(NowPlayingZoomSourceReporter(cornerRadius: 26))
+        DesktopAppleMusicPlayerBar()
+            .modifier(FloatingGlassSurface(shape: Capsule()))
+            .modifier(NowPlayingZoomSourceReporter(cornerRadius: Theme.Layout.playerBarHeight / 2))
+            .frame(maxWidth: 820)
             .padding(.horizontal, Theme.Layout.playerBarHorizontalMargin)
             .padding(.bottom, Theme.Layout.playerBarBottomMargin)
+    }
+}
+
+/// Compact Apple Music–style floating capsule dock for macOS:
+/// left transport cluster, centered track & scrubber strip, right lyrics/queue/volume.
+private struct DesktopAppleMusicPlayerBar: View {
+    @EnvironmentObject private var player: PlayerService
+    @EnvironmentObject private var account: AccountStore
+    @EnvironmentObject private var settings: SettingsManager
+
+    var body: some View {
+        GeometryReader { proxy in
+            let showsProgress = proxy.size.width >= Theme.Layout.playerBarProgressMinimumWidth
+            let sideWidth: CGFloat = proxy.size.width >= 660 ? 152 : 140
+            HStack(spacing: 12) {
+                transportControls
+                    .frame(width: sideWidth, alignment: .leading)
+
+                centerNowPlaying(showsProgress: showsProgress)
+                    .frame(maxWidth: .infinity)
+
+                trailingControls
+                    .frame(width: sideWidth, alignment: .trailing)
+            }
+            .padding(.horizontal, 16)
+            .frame(width: proxy.size.width, height: Theme.Layout.playerBarHeight)
+        }
+        .frame(height: Theme.Layout.playerBarHeight)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var orderActive: Bool { player.queueOrder != .listed }
+
+    private var transportControls: some View {
+        HStack(spacing: 2) {
+            AppleMusicBarIconButton(
+                icon: player.isFMMode ? "trash" : player.queueOrder.symbolName,
+                label: player.isFMMode ? String(localized: "不喜欢") : String(localized: "随机播放"),
+                size: 13,
+                weight: .medium,
+                side: 26,
+                isActive: !player.isFMMode && orderActive,
+                inactiveTint: .secondary,
+                disabled: !player.hasCurrentTrack
+            ) {
+                if player.isFMMode { player.fmTrash() } else { player.cycleQueueOrder() }
+            }
+
+            AppleMusicBarIconButton(
+                icon: "backward.fill",
+                label: String(localized: "上一首"),
+                size: 15,
+                weight: .medium,
+                side: 28,
+                disabled: !player.hasCurrentTrack || player.isFMMode,
+                action: player.previous
+            )
+
+            Button(action: player.togglePlayPause) {
+                ZStack {
+                    if player.showsPlaybackLoading {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 18, weight: .medium))
+                            .modifier(PlayerSymbolTransition(symbol: player.isPlaying ? "pause.fill" : "play.fill"))
+                    }
+                }
+                .foregroundStyle(.primary)
+                .frame(width: 30, height: 30)
+                .contentShape(Circle())
+            }
+            .buttonStyle(AppleMusicBarButtonStyle())
+            .disabled(!player.hasCurrentTrack)
+            .opacity(player.hasCurrentTrack ? 1 : 0.35)
+            .accessibilityLabel(player.showsPlaybackLoading ? "正在加载" : (player.isPlaying ? "暂停" : "播放"))
+            .accessibilityIdentifier("iPadPlayPauseButton")
+
+            AppleMusicBarIconButton(
+                icon: "forward.fill",
+                label: String(localized: "下一首"),
+                size: 15,
+                weight: .medium,
+                side: 28,
+                disabled: !player.hasCurrentTrack,
+                action: player.next
+            )
+
+            AppleMusicBarIconButton(
+                icon: player.repeatMode == .one ? "repeat.1" : "repeat",
+                label: String(localized: "循环模式"),
+                size: 13,
+                weight: .medium,
+                side: 26,
+                isActive: player.repeatMode != .off,
+                inactiveTint: .secondary,
+                disabled: !player.hasCurrentTrack || player.isFMMode,
+                action: player.cycleRepeatMode
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func centerNowPlaying(showsProgress: Bool) -> some View {
+        if let track = player.currentTrack {
+            HStack(spacing: 10) {
+                Button(action: openNowPlaying) {
+                    CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(128))
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("打开完整播放器")
+                .accessibilityIdentifier("iPadOpenNowPlaying")
+
+                VStack(alignment: .leading, spacing: showsProgress ? 2 : 1) {
+                    HStack(spacing: 4) {
+                        Button(action: openNowPlaying) {
+                            HStack(spacing: 5) {
+                                Text(track.name)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .layoutPriority(1)
+                                if showsProgress {
+                                    Text("—")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.tertiary)
+                                    Text(track.artistNames)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        NowPlayingTrackMoreMenu(
+                            track: track,
+                            tint: .secondary,
+                            accessibilityID: "iPadDockMoreMenu",
+                            showsLyricsAdjustment: false,
+                            showsPlaybackControls: false,
+                            showsPlaybackPanels: true,
+                            usesPortraitStyle: false,
+                            compactIconSize: 13.5,
+                            compactButtonSide: 22
+                        )
+                    }
+                    .frame(height: 17)
+
+                    if showsProgress {
+                        DesktopInlineScrubber()
+                            .frame(height: 13)
+                    } else {
+                        Text(track.artistNames)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxWidth: 420)
+        } else {
+            Image(systemName: "music.note")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var trailingControls: some View {
+        HStack(spacing: 6) {
+            PlayerFavoriteButton(
+                trackID: player.currentTrack?.id,
+                size: 15.5,
+                side: 30,
+                tint: .primary,
+                weight: .medium,
+                usesAppleMusicHover: true
+            )
+            .opacity(player.hasCurrentTrack ? 1 : 0.35)
+
+            AppleMusicBarIconButton(
+                icon: "quote.bubble",
+                label: String(localized: "歌词"),
+                size: 15.5,
+                weight: .medium,
+                side: 30,
+                isActive: player.activePanel == .lyrics,
+                disabled: !player.hasCurrentTrack
+            ) {
+                player.activePanel = player.activePanel == .lyrics ? nil : .lyrics
+            }
+            .contextMenu {
+                Toggle("桌面歌词", isOn: $settings.showDesktopLyrics)
+            }
+
+            AppleMusicBarIconButton(
+                icon: "list.bullet",
+                label: String(localized: "播放列表"),
+                size: 15.5,
+                weight: .medium,
+                side: 30,
+                isActive: player.activePanel == .queue,
+                disabled: !player.hasCurrentTrack || player.isFMMode
+            ) {
+                player.activePanel = player.activePanel == .queue ? nil : .queue
+            }
+
+            DesktopAppleMusicVolumeControl()
+                .disabled(!player.hasCurrentTrack)
+                .opacity(player.hasCurrentTrack ? 1 : 0.35)
+        }
+    }
+
+    private func openNowPlaying() {
+        guard player.hasCurrentTrack else { return }
+        withAnimation(AppAnimation.smooth) { player.showNowPlaying = true }
+    }
+}
+
+private struct AppleMusicBarIconButton: View {
+    let icon: String
+    let label: String
+    var size: CGFloat = 15
+    var weight: Font.Weight = .medium
+    var side: CGFloat = 30
+    var isActive = false
+    var inactiveTint: Color = .primary
+    var disabled = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .modifier(PlayerSymbolTransition(symbol: icon))
+                .font(.system(size: size, weight: weight))
+                .foregroundStyle(isActive ? Theme.accent : inactiveTint)
+                .frame(width: side, height: side)
+                .contentShape(Circle())
+        }
+        .buttonStyle(AppleMusicBarButtonStyle())
+        .disabled(disabled)
+        .opacity(disabled ? 0.35 : 1)
+        .accessibilityLabel(label)
+        .help(label)
+    }
+}
+
+private struct AppleMusicBarButtonStyle: ButtonStyle {
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background {
+                Circle()
+                    .fill(Color.primary.opacity(configuration.isPressed ? 0.12 : isHovered ? 0.06 : 0))
+            }
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.92 : 1)
+            .animation(reduceMotion ? nil : AppAnimation.quick, value: configuration.isPressed)
+            .onHover { isHovered = $0 }
+    }
+}
+
+private struct DesktopAppleMusicVolumeControl: View {
+    @EnvironmentObject private var player: PlayerService
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var showPopover = false
+
+    private var volumeIcon: String {
+        switch player.volume {
+        case ...0.001: return "speaker.slash.fill"
+        case ..<0.35: return "speaker.wave.1.fill"
+        case ..<0.75: return "speaker.wave.2.fill"
+        default: return "speaker.wave.3.fill"
+        }
+    }
+
+    var body: some View {
+        Button {
+            showPopover.toggle()
+        } label: {
+            Image(systemName: volumeIcon)
+                .modifier(PlayerSymbolTransition(symbol: volumeIcon))
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.primary)
+                .frame(width: 30, height: 30)
+                .contentShape(Circle())
+        }
+        .buttonStyle(AppleMusicBarButtonStyle())
+        .popover(isPresented: $showPopover, arrowEdge: .top) {
+            VStack(spacing: 10) {
+                VolumeSlider()
+                Divider().frame(width: 28)
+                CurrentPlaybackDeviceButton(showsName: false, tint: .primary, iconSize: 15, buttonSide: 28)
+            }
+            .padding(.vertical, 12)
+            .padding(.horizontal, 10)
+            .syncPopoverAppearance(to: colorScheme)
+        }
+        .accessibilityLabel("音量")
+        .help("音量与输出设备")
+    }
+}
+
+private struct DesktopInlineScrubber: View {
+    @EnvironmentObject private var player: PlayerService
+    @ObservedObject private var clock = PlayerService.shared.clock
+    @ObservedObject private var windowVisibility = MainWindowVisibility.shared
+    @Environment(\.scenePhase) private var scenePhase
+
+    @State private var isDragging = false
+    @State private var dragProgress: Double = 0
+    @State private var dragDuration: TimeInterval = 0
+    @State private var dragTrackID: Int?
+    @State private var cancelledDuringGesture = false
+
+    private var updatesContinuously: Bool {
+        player.isPlaying && !player.isBuffering && !isDragging
+            && windowVisibility.isVisible && scenePhase != .background
+    }
+
+    var body: some View {
+        // 4 Hz keeps the thin dock progress bar visually continuous without
+        // forcing 30 Hz Liquid Glass re-compositing while scrolling pages underneath.
+        TimelineView(.animation(minimumInterval: 0.25, paused: !updatesContinuously)) { _ in
+            let duration = isDragging ? dragDuration : player.duration
+            let position = isDragging ? dragProgress : player.livePlaybackTime
+            let elapsed = position.isFinite ? max(position, 0) : clock.progress
+            let fraction = duration.isFinite && duration > 0 ? min(elapsed / duration, 1) : 0
+            HStack(spacing: 6) {
+                Text(Formatters.duration(elapsed))
+                    .font(.system(size: 10).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                PlayerSlider(
+                    fraction: fraction,
+                    fillColor: .primary.opacity(0.65),
+                    trackColor: .primary.opacity(0.14),
+                    trackHeight: 3,
+                    onChanged: { value in
+                        guard !cancelledDuringGesture else { return }
+                        if !isDragging {
+                            guard player.duration.isFinite, player.duration > 0 else { return }
+                            dragDuration = player.duration
+                            dragTrackID = player.currentTrack?.id
+                            isDragging = true
+                            player.isScrubbing = true
+                        }
+                        guard dragTrackID == player.currentTrack?.id else {
+                            cancelledDuringGesture = true
+                            cancelScrubbing()
+                            return
+                        }
+                        dragProgress = value * dragDuration
+                    },
+                    onEnded: { value in
+                        if isDragging, dragTrackID == player.currentTrack?.id {
+                            player.seek(to: value * dragDuration)
+                        }
+                        cancelScrubbing()
+                        cancelledDuringGesture = false
+                    },
+                    onCancelled: {
+                        cancelScrubbing()
+                        cancelledDuringGesture = false
+                    }
+                )
+                .frame(height: 13)
+                Text("−" + Formatters.duration(max(0, duration - elapsed)))
+                    .font(.system(size: 10).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+        }
+        .onChange(of: player.currentTrack?.id) { _, _ in
+            if isDragging {
+                cancelledDuringGesture = true
+                cancelScrubbing()
+            }
+        }
+        .onDisappear { cancelScrubbing() }
+    }
+
+    private func cancelScrubbing() {
+        guard isDragging else { return }
+        isDragging = false
+        dragTrackID = nil
+        dragDuration = 0
+        player.isScrubbing = false
     }
 }
 
@@ -218,6 +619,7 @@ struct PlayerHeartIcon: View {
     let liked: Bool
     var size: CGFloat = 22
     var tint: Color = .primary
+    var weight: Font.Weight = .regular
     var feedbackTrigger = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -229,7 +631,7 @@ struct PlayerHeartIcon: View {
                 .foregroundStyle(Color(red: 1, green: 59 / 255.0, blue: 48 / 255.0))
                 .opacity(liked ? 1 : 0)
         }
-        .font(.system(size: size, weight: .regular))
+        .font(.system(size: size, weight: weight))
         .foregroundStyle(tint)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: liked)
         .modifier(PlayerSymbolBounce(trigger: feedbackTrigger))
@@ -244,9 +646,12 @@ struct PlayerFavoriteButton: View {
     var size: CGFloat = 22
     var side: CGFloat = 44
     var tint: Color = .primary
+    var weight: Font.Weight = .regular
+    var usesAppleMusicHover = false
 
     var body: some View {
-        PlayerFavoriteButtonBody(trackID: trackID, size: size, side: side, tint: tint)
+        PlayerFavoriteButtonBody(trackID: trackID, size: size, side: side, tint: tint,
+                                 weight: weight, usesAppleMusicHover: usesAppleMusicHover)
             .id(trackID)
     }
 }
@@ -256,13 +661,15 @@ private struct PlayerFavoriteButtonBody: View {
     let size: CGFloat
     let side: CGFloat
     let tint: Color
+    let weight: Font.Weight
+    let usesAppleMusicHover: Bool
     @EnvironmentObject private var account: AccountStore
     @State private var feedbackTrigger = 0
     @State private var isUpdating = false
 
     var body: some View {
         let liked = trackID.map { account.isLiked($0) } ?? false
-        Button {
+        let button = Button {
             guard let trackID, !isUpdating else { return }
             let session = account.sessionRevision
             isUpdating = true
@@ -274,15 +681,30 @@ private struct PlayerFavoriteButtonBody: View {
                 }
             }
         } label: {
-            PlayerHeartIcon(liked: liked, size: size, tint: tint, feedbackTrigger: feedbackTrigger)
+            PlayerHeartIcon(liked: liked, size: size, tint: tint, weight: weight, feedbackTrigger: feedbackTrigger)
                 .frame(width: side, height: side)
-                .contentShape(Rectangle())
+                .contentShape(Circle())
         }
-        .buttonStyle(.pressable)
+        #if os(macOS)
+        Group {
+            if usesAppleMusicHover {
+                button.buttonStyle(AppleMusicBarButtonStyle())
+            } else {
+                button.buttonStyle(.pressable)
+            }
+        }
         .disabled(trackID == nil || !account.provider.supportsFavoriteChanges)
         .accessibilityLabel(liked ? "取消喜欢" : "喜欢")
         .accessibilityValue(liked ? "已喜欢" : "未喜欢")
         .help(liked ? String(localized: "取消喜欢") : String(localized: "喜欢"))
+        #else
+        button
+            .buttonStyle(.pressable)
+            .disabled(trackID == nil || !account.provider.supportsFavoriteChanges)
+            .accessibilityLabel(liked ? "取消喜欢" : "喜欢")
+            .accessibilityValue(liked ? "已喜欢" : "未喜欢")
+            .help(liked ? String(localized: "取消喜欢") : String(localized: "喜欢"))
+        #endif
     }
 }
 

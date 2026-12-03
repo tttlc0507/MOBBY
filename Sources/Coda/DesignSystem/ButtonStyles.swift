@@ -15,8 +15,8 @@ struct InteractiveCardStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? pressScale : (isHovering ? hoverScale : 1.0))
             .shadow(
-                color: showShadow && isHovering ? .black.opacity(0.15) : .clear,
-                radius: isHovering ? 12 : 0,
+                color: showShadow && isHovering ? .black.opacity(0.14) : .clear,
+                radius: isHovering ? 10 : 0,
                 x: 0,
                 y: isHovering ? 4 : 0
             )

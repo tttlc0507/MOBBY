@@ -378,9 +378,9 @@ struct MainWindow: View {
     /// Navigation owns the canvas; the sidebar and dock float above it.
     private var desktopFloatingInterface: some View {
         GeometryReader { viewport in
-            // Match the iPad's floating sidebar before falling back to phone navigation.
-            let sidebarWidth = min(Theme.Layout.sidebarWidth, max(180, viewport.size.width * 0.32))
-            let leadingClearance = sidebarWidth + 20
+            // Follow Apple Music's compact floating sidebar enclosing the traffic lights.
+            let sidebarWidth = min(Theme.Layout.sidebarWidth, max(196, viewport.size.width * 0.28))
+            let leadingClearance = sidebarWidth + SidebarLayout.outerInset + 8
             let layout = MainColumnGeometry.Layout(frame: CGRect(
                 x: leadingClearance, y: 0,
                 width: max(0, viewport.size.width - leadingClearance),
@@ -407,9 +407,9 @@ struct MainWindow: View {
                     sidebarSearchFocusRequested = true
                 })
                     .frame(width: sidebarWidth)
-                    .modifier(DesktopFloatingSurface())
+                    .modifier(DesktopFloatingSurface(cornerRadius: 20))
                     .padding(.leading, SidebarLayout.outerInset)
-                    .padding(.top, DesktopChromeLayout.topInset)
+                    .padding(.top, SidebarLayout.outerInset)
                     .padding(.bottom, SidebarLayout.outerInset)
             }
             .background(Theme.LikedMusic.background(colorScheme))
@@ -674,9 +674,16 @@ struct MainWindowConfigurator: NSViewRepresentable {
         private var windowObservers: [NSObjectProtocol] = []
         private var fullScreenUpdate: Task<Void, Never>?
         private var titlebarMouseMonitor: Any?
+        private weak var swiftUIToolbar: NSToolbar?
+        private lazy var titlebarSpacerToolbar: NSToolbar = {
+            let toolbar = NSToolbar(identifier: "CodaUnifiedTitlebarSpacer")
+            toolbar.displayMode = .iconOnly
+            return toolbar
+        }()
         var showsNavigationBar = false
 
-        /// Keep the standard window controls while removing all toolbar chrome.
+        /// Keep the standard window controls positioned inside the unified floating
+        /// sidebar on wide layouts, matching macOS Apple Music.
         private func applyWindowToolbarVisibility() {
             guard !isApplyingChrome, let window else { return }
             isApplyingChrome = true
@@ -686,16 +693,34 @@ struct MainWindowConfigurator: NSViewRepresentable {
             if window.titlebarAppearsTransparent == showsNavigationBar {
                 window.titlebarAppearsTransparent = !showsNavigationBar
             }
-            if showsNavigationBar, window.toolbarStyle != .unifiedCompact {
-                window.toolbarStyle = .unifiedCompact
-            }
             if !window.styleMask.contains(.fullSizeContentView) {
                 window.styleMask.insert(.fullSizeContentView)
             }
             // Only the titlebar strip drags the window; content clicks never move it.
             if window.isMovableByWindowBackground { window.isMovableByWindowBackground = false }
-            if let toolbar = window.toolbar, toolbar.isVisible != showsNavigationBar {
-                toolbar.isVisible = showsNavigationBar
+            if showsNavigationBar {
+                if window.toolbar === titlebarSpacerToolbar {
+                    window.toolbar = swiftUIToolbar
+                }
+                if window.toolbarStyle != .unifiedCompact {
+                    window.toolbarStyle = .unifiedCompact
+                }
+                if let toolbar = window.toolbar, !toolbar.isVisible {
+                    toolbar.isVisible = true
+                }
+            } else {
+                if let existing = window.toolbar, existing !== titlebarSpacerToolbar {
+                    swiftUIToolbar = existing
+                }
+                if window.toolbar !== titlebarSpacerToolbar {
+                    window.toolbar = titlebarSpacerToolbar
+                }
+                if window.toolbarStyle != .unified {
+                    window.toolbarStyle = .unified
+                }
+                if !titlebarSpacerToolbar.isVisible {
+                    titlebarSpacerToolbar.isVisible = true
+                }
             }
             // Keep AppKit's controls even when the wide layout has no toolbar.
             // Full screen owns their visibility while its titlebar is revealed.

@@ -29,12 +29,25 @@ struct KaraokeGlyphRenderer {
             if timings.isEmpty { return .init(reveal: 1, lift: 0, emphasis: 0, glow: 0) }
             if time < begin { return .init(reveal: 0, lift: 0, emphasis: 0, glow: 0) }
             if time > finish { return .init(reveal: 1, lift: reduced ? 0 : 1, emphasis: 0, glow: 0) }
-            let states = timings.map { KaraokeGlyphVisualState.state(timing: $0, at: time) }
+            // Zero-allocation loop (called per visible glyph on every display tick).
+            var revealSum = 0.0
+            var maxLift = 0.0
+            var maxEmphasis = 0.0
+            var maxGlow = 0.0
+            for timing in timings {
+                let s = KaraokeGlyphVisualState.state(timing: timing, at: time)
+                revealSum += s.reveal
+                if !reduced {
+                    if s.lift > maxLift { maxLift = s.lift }
+                    if s.emphasis > maxEmphasis { maxEmphasis = s.emphasis }
+                    if s.glow > maxGlow { maxGlow = s.glow }
+                }
+            }
             return .init(
-                reveal: states.map(\.reveal).reduce(0, +) / Double(states.count),
-                lift: reduced ? 0 : (states.map(\.lift).max() ?? 0),
-                emphasis: reduced ? 0 : (states.map(\.emphasis).max() ?? 0),
-                glow: reduced ? 0 : (states.map(\.glow).max() ?? 0)
+                reveal: revealSum / Double(timings.count),
+                lift: maxLift,
+                emphasis: maxEmphasis,
+                glow: maxGlow
             )
         }
     }
@@ -81,21 +94,36 @@ struct KaraokeGlyphRenderer {
     /// Union of the glyphs whose visible state moved since the last call. Only
     /// these need repainting; nil when the frame would be identical.
     mutating func invalidatedRect(at time: TimeInterval) -> CGRect? {
+        guard !tiles.isEmpty else { return nil }
         let reduced = Platform.isReduceMotionEnabled
-        let phases = tiles.map { tile in
-            let state = tile.phase(at: time, reduced: reduced)
-            return SIMD4<Int16>([state.reveal, state.lift, state.emphasis, state.glow]
-                .map { Int16(($0 * 128).rounded()) })
-        }
-        guard lastPhases.count == phases.count else {
-            lastPhases = phases
-            return tiles.isEmpty ? nil : cachedBounds.insetBy(dx: -size, dy: -size)
+        if lastPhases.count != tiles.count {
+            lastPhases.removeAll(keepingCapacity: true)
+            lastPhases.reserveCapacity(tiles.count)
+            for tile in tiles {
+                let s = tile.phase(at: time, reduced: reduced)
+                lastPhases.append(SIMD4<Int16>(
+                    Int16((s.reveal * 256).rounded()),
+                    Int16((s.lift * 256).rounded()),
+                    Int16((s.emphasis * 256).rounded()),
+                    Int16((s.glow * 256).rounded())
+                ))
+            }
+            return cachedBounds.insetBy(dx: -size, dy: -size)
         }
         var dirty = CGRect.null
-        for index in phases.indices where phases[index] != lastPhases[index] {
-            dirty = dirty.union(paintedRect(tiles[index]))
+        for index in tiles.indices {
+            let s = tiles[index].phase(at: time, reduced: reduced)
+            let quantized = SIMD4<Int16>(
+                Int16((s.reveal * 256).rounded()),
+                Int16((s.lift * 256).rounded()),
+                Int16((s.emphasis * 256).rounded()),
+                Int16((s.glow * 256).rounded())
+            )
+            if quantized != lastPhases[index] {
+                lastPhases[index] = quantized
+                dirty = dirty.union(paintedRect(tiles[index]))
+            }
         }
-        lastPhases = phases
         return dirty.isNull ? nil : dirty.integral
     }
 

@@ -147,7 +147,11 @@ final class PlayerService: ObservableObject {
             || (isPlaying && (trackResolution?.generation == resolveGeneration || isBuffering))
     }
     @Published private(set) var isPlaying = false {
-        didSet { updateLyricsCursor(at: livePlaybackTime); samplePlaybackReporting() }
+        didSet {
+            updateLyricsCursor(at: livePlaybackTime)
+            samplePlaybackReporting()
+            syncPlaybackTimers()
+        }
     }
     @Published private(set) var isBuffering = false {
         didSet { updateLyricsCursor(at: livePlaybackTime); samplePlaybackReporting() }
@@ -227,6 +231,7 @@ final class PlayerService: ObservableObject {
         }
     }
     private var lyricsSettingsObservation: AnyCancellable?
+    private var timerGatingObservations: [AnyCancellable] = []
     @Published private(set) var lyricsSource: LyricsSource = .automatic
     @Published private(set) var resolvedLyricsSource: LyricsSource?
     @Published private(set) var lyricsSourceLoading = false
@@ -257,7 +262,11 @@ final class PlayerService: ObservableObject {
     /// The deck currently carrying the audible track; hand-overs flip it.
     private var activeDeck: Deck = .a
     /// The active deck has a source loaded (file or progressive stream).
-    private var deckLoaded = false
+    private var deckLoaded = false {
+        didSet {
+            if deckLoaded != oldValue { syncPlaybackTimers() }
+        }
+    }
     /// The loaded source is a complete local file, so the engine can seek
     /// sample-accurately and repeat-one can restart in place.
     private var hasLocalFile = false
@@ -424,48 +433,23 @@ final class PlayerService: ObservableObject {
             engine.setOutputDevice(deviceID)
         }
 
-        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
+        // Demand-gate background polling so a paused or occluded player wakes the CPU 0 times/sec.
+        AutoMixDebugModel.shared.onActiveChanged = { [weak self] in
+            self?.syncPlaybackTimers()
+        }
+        timerGatingObservations = [
+            MainWindowVisibility.shared.$isVisible.removeDuplicates().sink { [weak self] visible in
                 guard let self else { return }
-                // The AutoMix debug panel refreshes off this tick rather than a
-                // timer of its own, so a closed window costs exactly one Bool
-                // test here. It runs before the guard below because a paused or
-                // buffering player is precisely when the panel is being read.
-                if AutoMixDebugModel.shared.isActive { self.publishDebugNow() }
-                // The queue-order pick rides this tick for the same reason:
-                // with the mode off it is one optional test, and with it on
-                // there is no second timer to own.
-                self.updateAutoMixPick()
-                guard self.isPlaying, self.deckLoaded, !self.isScrubbing else { return }
-                let seconds = self.engine.position(of: self.activeDeck)
-                guard seconds.isFinite else { return }
-                self.samplePlaybackReporting(position: seconds, advancing: !self.isBuffering)
-
-                // The scrubber samples the deck on its own display schedule.
-                // Keep clock publications coarse for the other observers.
-                if abs(seconds - self.progress) > 0.45 {
-                    self.progress = seconds
-                    NowPlayingManager.shared.updateElapsed(seconds, rate: 1)
+                self.syncPlaybackTimers()
+                if visible && self.isPlaying && self.deckLoaded {
+                    self.sampleLyricsClock()
                 }
-                if self.lastPlaybackCheckpoint.duration(to: .now) >= .seconds(20) {
-                    self.persistState()
-                }
-                self.updateStemPrerender()
-            }
-        }
-        // .common keeps the clock ticking through menu tracking and window
-        // drags, where the default run-loop mode starves plain timers.
-        RunLoop.main.add(timer, forMode: .common)
-        progressTimer = timer
-
-        // Match the iPad sampler without increasing AutoMix planning work.
-        lyricsClockSampling = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(33)) }
-                catch { return }
-                self?.sampleLyricsClock()
-            }
-        }
+            },
+            SettingsManager.shared.$showDesktopLyrics.removeDuplicates().sink { [weak self] _ in
+                self?.syncPlaybackTimers()
+            },
+        ]
+        syncPlaybackTimers()
 
         Task { [weak self] in
             guard let events = self?.engine.events else { return }
@@ -686,10 +670,69 @@ final class PlayerService: ObservableObject {
                                     playbackRate: Double? = nil) {
         let wordTimed = (wordByWord ?? SettingsManager.shared.verbatimLyrics)
             && lyrics?.lines.contains(where: { $0.words?.isEmpty == false }) == true
-        // Line lyrics lead by 0.2s. Authored word timing uses its original timestamps.
+        // Lead line focus by 0.30s so the 120Hz scroll glides the next line into
+        // place just as the vocal hits, while word-timed karaoke wipes remain
+        // anchored to exact syllable timestamps.
         lyricsCursor.synchronize(lyrics: lyrics, at: seconds, playing: isPlaying && !isBuffering,
             rate: playbackRate ?? engine.playbackSample(of: activeDeck).rate,
-            duration: duration, advanceTime: wordTimed ? 0 : 0.2, timeOffset: lyricsTimeOffset)
+            duration: duration, advanceTime: wordTimed ? 0 : 0.30,
+            focusAdvanceTime: 0.30, timeOffset: lyricsTimeOffset)
+    }
+
+    private func syncPlaybackTimers() {
+        let shouldRunProgress = isPlaying || AutoMixDebugModel.shared.isActive
+        if shouldRunProgress {
+            if progressTimer == nil {
+                // 0.4s with 120ms coalescing tolerance keeps AutoMix lookahead and
+                // checkpointing crisp while cutting main-thread wakeups by 50%+.
+                let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        if AutoMixDebugModel.shared.isActive { self.publishDebugNow() }
+                        self.updateAutoMixPick()
+                        guard self.isPlaying, self.deckLoaded, !self.isScrubbing else { return }
+                        let seconds = self.engine.position(of: self.activeDeck)
+                        guard seconds.isFinite else { return }
+                        self.samplePlaybackReporting(position: seconds, advancing: !self.isBuffering)
+
+                        if abs(seconds - self.progress) > 0.45 {
+                            self.progress = seconds
+                            NowPlayingManager.shared.updateElapsed(seconds, rate: 1)
+                        }
+                        if self.lastPlaybackCheckpoint.duration(to: .now) >= .seconds(20) {
+                            self.persistState()
+                        }
+                        self.updateStemPrerender()
+                    }
+                }
+                timer.tolerance = 0.12
+                RunLoop.main.add(timer, forMode: .common)
+                progressTimer = timer
+            }
+        } else if let timer = progressTimer {
+            timer.invalidate()
+            progressTimer = nil
+        }
+
+        // Only poll the lyrics line cursor while actively playing AND lyrics can be seen
+        // (window visible or floating desktop lyrics enabled). Karaoke wiping interpolates
+        // smoothly off the cursor's wall-clock anchor, so 10 Hz (100ms) is plenty for line advances.
+        let needsLyricsSampling = isPlaying && deckLoaded
+            && (SettingsManager.shared.showDesktopLyrics || MainWindowVisibility.shared.isVisible)
+        if needsLyricsSampling {
+            if lyricsClockSampling == nil {
+                lyricsClockSampling = Task { @MainActor [weak self] in
+                    while !Task.isCancelled {
+                        do { try await Task.sleep(for: .milliseconds(100)) }
+                        catch { return }
+                        self?.sampleLyricsClock()
+                    }
+                }
+            }
+        } else if let task = lyricsClockSampling {
+            task.cancel()
+            lyricsClockSampling = nil
+        }
     }
 
     private func sampleLyricsClock() {

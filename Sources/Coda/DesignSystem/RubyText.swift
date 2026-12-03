@@ -132,12 +132,94 @@ enum RubyAttributedString {
             framesetter, CFRangeMake(0, 0), nil,
             CGSize(width: rect.width, height: .greatestFiniteMagnitude), nil
         )
-        let height = max(rect.height, ceil(fitted.height))
+        draw(framesetter: framesetter, fittedHeight: ceil(fitted.height), in: rect, context: context)
+    }
+
+    static func draw(framesetter: CTFramesetter, fittedHeight: CGFloat, in rect: CGRect, context: CGContext) {
+        let height = max(rect.height, fittedHeight)
         let path = CGRect(x: rect.minX, y: rect.maxY - height, width: rect.width, height: height)
         let frame = CTFramesetterCreateFrame(
             framesetter, CFRangeMake(0, 0), CGPath(rect: path, transform: nil), nil
         )
         CTFrameDraw(frame, context)
+    }
+}
+
+/// Bounded main-thread cache for static Core Text framesetters and width-fitted sizes
+/// so scrolling through lyrics never rebuilds CTFont/CTFramesetter on every mount.
+@MainActor
+private final class RubyTypesetCache {
+    static let shared = RubyTypesetCache()
+
+    struct Key: Hashable {
+        let segments: [RubySegment]
+        let size: CGFloat
+        let weightRaw: CGFloat
+        let colorKey: String
+        let rubyColorKey: String
+        let rubyScale: CGFloat
+        let alignmentRaw: Int
+        let rounded: Bool
+    }
+
+    private var entries: [Key: TypesetBox] = [:]
+
+    func entry(for segments: [RubySegment], style: RubyAttributedString.Style) -> TypesetBox {
+        let key = Key(
+            segments: segments,
+            size: style.size,
+            weightRaw: style.weight.rawValue,
+            colorKey: colorSignature(style.color),
+            rubyColorKey: colorSignature(style.rubyColor),
+            rubyScale: style.rubyScale,
+            alignmentRaw: style.alignment.rawValue,
+            rounded: style.rounded
+        )
+        if let cached = entries[key] { return cached }
+        if entries.count >= 256 { entries.removeAll(keepingCapacity: true) }
+        let string = RubyAttributedString.make(segments, style: style)
+        let box = TypesetBox(string: string)
+        entries[key] = box
+        return box
+    }
+
+    private func colorSignature(_ color: PlatformColor) -> String {
+        guard let components = color.cgColor.components else { return "\(color.cgColor.alpha)" }
+        return components.map { String(format: "%.3f", $0) }.joined(separator: ",")
+    }
+}
+
+/// Carries an immutable attributed string, its Core Text framesetter, and cached
+/// fitted sizes by width so layout and Canvas drawing reuse the same Core Text work.
+private final class TypesetBox: @unchecked Sendable {
+    let string: NSAttributedString
+    let framesetter: CTFramesetter
+    private var fittedByWidth: [CGFloat: CGSize] = [:]
+    private let lock = NSLock()
+
+    init(string: NSAttributedString) {
+        self.string = string
+        self.framesetter = CTFramesetterCreateWithAttributedString(string)
+    }
+
+    func fittedSize(width: CGFloat) -> CGSize {
+        guard width > 0, string.length > 0 else { return .zero }
+        let key = width.isFinite ? (width * 2).rounded() / 2 : .greatestFiniteMagnitude
+        lock.lock()
+        if let cached = fittedByWidth[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+        let fitted = CTFramesetterSuggestFrameSizeWithConstraints(
+            framesetter, CFRangeMake(0, 0), nil,
+            CGSize(width: width, height: .greatestFiniteMagnitude), nil
+        )
+        lock.lock()
+        if fittedByWidth.count >= 8 { fittedByWidth.removeAll(keepingCapacity: true) }
+        fittedByWidth[key] = fitted
+        lock.unlock()
+        return fitted
     }
 }
 
@@ -203,9 +285,13 @@ struct RubyText: View, Animatable {
             alignment: alignment,
             rounded: rounded
         )
-        let attributed = RubyAttributedString.make(segments, style: style, alphas: alphas)
+        let box: TypesetBox = if let alphas {
+            TypesetBox(string: RubyAttributedString.make(segments, style: style, alphas: alphas))
+        } else {
+            RubyTypesetCache.shared.entry(for: segments, style: style)
+        }
 
-        return RubyTextLayout(attributed: attributed) {
+        return RubyTextLayout(box: box) {
             Canvas(rendersAsynchronously: false) { context, canvasSize in
                 context.withCGContext { cgContext in
                     cgContext.saveGState()
@@ -213,8 +299,10 @@ struct RubyText: View, Animatable {
                     // Core Text draws bottom-up; SwiftUI hands over a top-down context.
                     cgContext.translateBy(x: 0, y: canvasSize.height)
                     cgContext.scaleBy(x: 1, y: -1)
+                    let fittedHeight = ceil(box.fittedSize(width: canvasSize.width).height)
                     RubyAttributedString.draw(
-                        attributed,
+                        framesetter: box.framesetter,
+                        fittedHeight: fittedHeight,
                         in: CGRect(origin: .zero, size: canvasSize),
                         context: cgContext
                     )
@@ -225,18 +313,11 @@ struct RubyText: View, Animatable {
     }
 }
 
-/// `Layout` is `Sendable`, and `NSAttributedString` is not. The string is built
-/// once and only ever read, so carrying it in a box is enough.
-private final class AttributedBox: @unchecked Sendable {
-    let string: NSAttributedString
-    init(_ string: NSAttributedString) { self.string = string }
-}
-
 private struct RubyTextLayout: Layout {
-    private let box: AttributedBox
+    private let box: TypesetBox
 
-    init(attributed: NSAttributedString) {
-        box = AttributedBox(attributed)
+    init(box: TypesetBox) {
+        self.box = box
     }
 
     func makeCache(subviews: Subviews) -> [CGFloat: CGSize] { [:] }
@@ -252,7 +333,7 @@ private struct RubyTextLayout: Layout {
         if let cached = cache[width] {
             fitted = cached
         } else {
-            fitted = RubyAttributedString.fittedSize(box.string, width: width)
+            fitted = box.fittedSize(width: width)
             cache[width] = fitted
         }
         return CGSize(width: proposed ?? ceil(fitted.width), height: ceil(fitted.height))

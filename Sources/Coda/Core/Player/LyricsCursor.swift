@@ -21,6 +21,7 @@ final class LyricsCursor: ObservableObject {
     private var rate: Double = 0
     private var duration: TimeInterval = 0
     private var advanceTime: TimeInterval = 0
+    private var focusAdvanceTime: TimeInterval?
     private var timeOffset: TimeInterval = 0
     private var transition: Task<Void, Never>?
     private var lastSample = Date.distantPast
@@ -28,22 +29,27 @@ final class LyricsCursor: ObservableObject {
     /// Larger differences are seeks or stalls and take effect at once.
     private static let slewLimit: TimeInterval = 0.12
 
+    private var effectiveFocusAdvanceTime: TimeInterval {
+        max(advanceTime, focusAdvanceTime ?? advanceTime)
+    }
+
     var playbackTime: TimeInterval { clock.position(duration: duration) + timeOffset }
 
     func timeUntilFocus(at lyricTime: TimeInterval) -> TimeInterval? {
         guard rate > 0 else { return nil }
-        return (lyricTime - (playbackTime + advanceTime)) / rate
+        return (lyricTime - (playbackTime + effectiveFocusAdvanceTime)) / rate
     }
 
     func synchronize(lyrics: ParsedLyrics?, at time: TimeInterval, playing: Bool,
                      rate: Double = 1, duration: TimeInterval = 0,
-                     advanceTime: TimeInterval = 0, timeOffset: TimeInterval = 0, sampledAt date: Date = Date()) {
+                     advanceTime: TimeInterval = 0, focusAdvanceTime: TimeInterval? = nil,
+                     timeOffset: TimeInterval = 0, sampledAt date: Date = Date()) {
         guard time.isFinite, timeOffset.isFinite else { return }
         let changed = self.lyrics != lyrics
         let nextRate = playing && rate.isFinite ? max(rate, 0) : 0
-        let stateChanged = nextRate != self.rate || advanceTime != self.advanceTime || timeOffset != self.timeOffset
-        let previous = LyricPlaybackTimeline.position(
-            at: clock.position(at: date, duration: self.duration) + self.timeOffset + self.advanceTime, in: lines)
+        let stateChanged = nextRate != self.rate || advanceTime != self.advanceTime
+            || focusAdvanceTime != self.focusAdvanceTime || timeOffset != self.timeOffset
+        let previousNextWake = nextWakeTime(at: date)
         if changed {
             self.lyrics = lyrics
             lines = lyrics?.synchronizedLines ?? []
@@ -54,6 +60,7 @@ final class LyricsCursor: ObservableObject {
         // focus back across a line boundary; slew small errors, never reversing.
         var anchor = time
         if !changed, timeOffset == self.timeOffset, advanceTime == self.advanceTime,
+           focusAdvanceTime == self.focusAdvanceTime,
            nextRate > 0, self.rate > 0 {
             let projected = clock.position(at: date, duration: self.duration)
             let drift = time - projected
@@ -65,31 +72,75 @@ final class LyricsCursor: ObservableObject {
         lastSample = date
         self.duration = duration
         self.advanceTime = advanceTime
+        self.focusAdvanceTime = focusAdvanceTime
         self.timeOffset = timeOffset
         self.rate = nextRate
         clock.reanchor(to: anchor, rate: nextRate, at: date)
-        let current = publishPosition(at: date)
+        let currentNextWake = publishPosition(at: date)
         if changed || stateChanged || transition == nil
-            || previous.nextTransitionTime != current.nextTransitionTime {
+            || previousNextWake != currentNextWake {
             restartTransitions()
         }
     }
 
+    private func nextWakeTime(at date: Date) -> TimeInterval? {
+        guard !lines.isEmpty else { return nil }
+        let baseTime = clock.position(at: date, duration: duration) + timeOffset
+        let activePos = LyricPlaybackTimeline.position(at: baseTime + advanceTime, in: lines)
+        let activeWake = activePos.nextTransitionTime.map { $0 - advanceTime }
+        let focusLead = effectiveFocusAdvanceTime
+        guard focusLead > advanceTime else { return activeWake }
+        let focusPos = LyricPlaybackTimeline.position(at: baseTime + focusLead, in: lines)
+        let focusWake = focusPos.nextTransitionTime.map { $0 - focusLead }
+        return [activeWake, focusWake].compactMap { $0 }.min()
+    }
+
     @discardableResult
-    private func publishPosition(at date: Date = Date()) -> LyricPlaybackPosition {
-        let position = LyricPlaybackTimeline.position(
-            at: clock.position(at: date, duration: duration) + timeOffset + advanceTime, in: lines)
-        let index = position.highlightedLyricID.flatMap { indicesByID[$0] }
-        let active = Set(position.activeLyricIDs.compactMap { indicesByID[$0] })
+    private func publishPosition(at date: Date = Date()) -> TimeInterval? {
+        let baseTime = clock.position(at: date, duration: duration) + timeOffset
+        let activeTime = baseTime + advanceTime
+        let activePosition = LyricPlaybackTimeline.position(at: activeTime, in: lines)
+        let focusLead = effectiveFocusAdvanceTime
+        let activeWake = activePosition.nextTransitionTime.map { $0 - advanceTime }
+
+        let index: Int?
+        var active: Set<Int>
+        let nextWake: TimeInterval?
+
+        if focusLead > advanceTime {
+            let focusPosition = LyricPlaybackTimeline.position(at: baseTime + focusLead, in: lines)
+            index = focusPosition.highlightedLyricID.flatMap { indicesByID[$0] }
+            // Keep outgoing lines active until their authored end so final karaoke
+            // syllables finish cleanly, while pre-activating the incoming focused line.
+            active = Set(activePosition.activeLyricIDs.compactMap { id -> Int? in
+                guard let idx = indicesByID[id] else { return nil }
+                if idx == index { return idx }
+                let line = lines[idx]
+                if line.timingKind == .precise, let dur = line.duration, dur > 0, activeTime < line.time + dur {
+                    return idx
+                }
+                return nil
+            })
+            if let index { active.insert(index) }
+            let focusWake = focusPosition.nextTransitionTime.map { $0 - focusLead }
+            nextWake = [activeWake, focusWake].compactMap { $0 }.min()
+        } else {
+            index = activePosition.highlightedLyricID.flatMap { indicesByID[$0] }
+            active = Set(activePosition.activeLyricIDs.compactMap { indicesByID[$0] })
+            nextWake = activeWake
+        }
+
         if activeIndex != index { activeIndex = index }
         if activeIndices != active { activeIndices = active }
-        return position
+        return nextWake
     }
 
     private func nextTransitionDelay() -> TimeInterval? {
-        let position = publishPosition()
-        guard let next = position.nextTransitionTime else { return nil }
-        return timeUntilFocus(at: next)
+        guard rate > 0 else { return nil }
+        let now = Date()
+        guard let nextWake = publishPosition(at: now) else { return nil }
+        let baseTime = clock.position(at: now, duration: duration) + timeOffset
+        return (nextWake - baseTime) / rate
     }
 
     private func restartTransitions() {

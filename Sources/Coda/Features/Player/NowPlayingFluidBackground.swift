@@ -418,14 +418,24 @@ final class ArtworkFlowRenderer: @unchecked Sendable {
         else color = mix(artworkComposition(previous, lensUV, uv, u),
                          artworkComposition(current, lensUV, uv, u), u.blend);
         float luminance = dot(color, float3(0.299, 0.587, 0.114));
-        color = clamp(luminance + (color - luminance) * 1.65, 0.0, 1.0);
+        float maxC = max(color.r, max(color.g, color.b));
+        float minC = min(color.r, min(color.g, color.b));
+        float sat = (maxC - minC) / max(maxC, 0.001);
+        // Only tame extreme glaring pure red or pure neon green; keep blues,
+        // warm tones, purples, and neutral covers at their full original luminosity.
+        float redDom = clamp((color.r - max(color.g, color.b)) / max(maxC, 0.001), 0.0, 1.0);
+        float greenDom = clamp((color.g - max(color.r, color.b)) / max(maxC, 0.001), 0.0, 1.0);
+        float harshHue = max(smoothstep(0.45, 0.85, redDom), smoothstep(0.45, 0.85, greenDom));
+        float harshness = harshHue * smoothstep(0.55, 0.88, sat);
+        float satScale = mix(1.65, 0.92, harshness);
+        color = clamp(luminance + (color - luminance) * satScale, 0.0, 1.0);
         // The system appearance controls brightness, keeping the cover's hue.
-        color *= mix(0.98, 0.73, u.darkness);
+        color *= mix(0.98, 0.73, u.darkness) * mix(1.0, 0.88, harshness);
         // Compress near-white covers to leave room for the white player chrome.
         float peak = max(color.r, max(color.g, color.b));
         float brightness = dot(color, float3(0.299, 0.587, 0.114));
         // In light appearance a saturated channel can stay brighter than a near-white region.
-        float colorAllowance = 0.65 * (1.0 - u.darkness) * (1.0 - u.contrast);
+        float colorAllowance = mix(0.65, 0.30, harshness) * (1.0 - u.darkness) * (1.0 - u.contrast);
         float highlight = mix(peak, brightness, colorAllowance);
         float ceiling = mix(0.80, 0.68, u.darkness) - u.contrast * 0.10;
         color *= min(1.0, ceiling / max(highlight, 0.001));
@@ -569,6 +579,7 @@ final class FluidBackgroundNativeView: PlatformView {
     private var initialization: Task<Void, Never>?
     private var pendingArtwork: (image: CGImage, id: ObjectIdentifier, key: String?)?
     private var link: CADisplayLink?
+    private var spectrumConsumer: AudioSpectrum.ConsumerToken?
     private var lastTime: CFTimeInterval?
     private var running = false
     private var needsFrame = false
@@ -710,7 +721,9 @@ final class FluidBackgroundNativeView: PlatformView {
         if surface?.frame != bounds { surface?.frame = bounds }
         CATransaction.commit()
         guard let surface, bounds.width > 0, bounds.height > 0 else { return }
-        let limit: CGFloat = ProcessInfo.processInfo.isLowPowerModeEnabled ? 640 : 960
+        // Soft-blurred fluid glow is visually indistinguishable at 640px vs 960px,
+        // cutting GPU fragment fill-rate by ~56%.
+        let limit: CGFloat = ProcessInfo.processInfo.isLowPowerModeEnabled ? 480 : 640
         let fit = min(1, limit / max(bounds.width, bounds.height))
         let size = CGSize(width: max(1, (bounds.width * fit).rounded()),
                           height: max(1, (bounds.height * fit).rounded()))
@@ -736,6 +749,14 @@ final class FluidBackgroundNativeView: PlatformView {
             return
         }
         #endif
+        let needsSpectrum = window != nil && running && !reducedMotion
+        if needsSpectrum {
+            if spectrumConsumer == nil {
+                spectrumConsumer = AudioSpectrum.shared.acquireConsumer()
+            }
+        } else {
+            spectrumConsumer = nil
+        }
         guard window != nil, surface != nil, current != nil,
               running || needsFrame || previous != nil || abs(dark - targetDark) > 0.001
                 || (!reducedMotion && !motion.isAtRest) else {
@@ -747,6 +768,12 @@ final class FluidBackgroundNativeView: PlatformView {
         guard link == nil else { return }
         #if os(macOS)
         let display = displayLink(target: target, selector: #selector(FluidBackgroundLinkTarget.step(_:)))
+        // Explicitly cap macOS ProMotion CADisplayLink at 24–30 fps so the fluid glow
+        // never wakes the main thread 120 times/sec or locks the display panel at 120 Hz.
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        display.preferredFrameRateRange = lowPower
+            ? CAFrameRateRange(minimum: 15, maximum: 24, preferred: 20)
+            : CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
         #else
         let display = CADisplayLink(target: target, selector: #selector(FluidBackgroundLinkTarget.step(_:)))
         display.preferredFramesPerSecond = 30

@@ -6,13 +6,27 @@
 import SwiftUI
 
 struct DesktopLyricScrollTransition {
+    struct SpringSpec {
+        let stiffness: Double
+        let damping: Double
+        let spring: Spring
+
+        init(stiffness: Double, damping: Double) {
+            self.stiffness = stiffness
+            self.damping = damping
+            self.spring = Spring(mass: 1, stiffness: stiffness, damping: damping, allowOverDamping: true)
+        }
+    }
+
     let id = UUID()
     let targetIndex: Int
     let originIndex: Int?
     let originOffset: CGFloat
+    let estimatedDelta: CGFloat
     let initialY: [Int: CGFloat]
+    let baseOffsets: [Int: CGFloat]
     let visibleAtOrigin: Set<Int>
-    let spring: Spring
+    let springSpec: SpringSpec
     let maximumDuration: TimeInterval?
     private(set) var startedAt: Date?
     private(set) var duration: TimeInterval = 0
@@ -21,40 +35,57 @@ struct DesktopLyricScrollTransition {
     struct Row {
         let initialOffset: CGFloat
         let delay: TimeInterval
-        let spring: Spring
+        let springSpec: SpringSpec
         let settlingDuration: TimeInterval
         let timeScale: Double
         let startedAt: Date
 
+        /// Analytical offset at `date`, used only when a rapid subsequent line
+        /// interrupts an in-flight GPU spring so the next cascade starts seamlessly.
         func offset(at date: Date) -> CGFloat {
             let elapsed = date.timeIntervalSince(startedAt) - delay
             guard elapsed > 0 else { return initialOffset }
             guard elapsed < settlingDuration else { return 0 }
-            let progress = spring.value(target: 1, initialVelocity: 0, time: elapsed * timeScale)
+            let progress = springSpec.spring.value(target: 1, initialVelocity: 0, time: elapsed * timeScale)
             return initialOffset * (1 - progress)
+        }
+
+        /// Native Core Animation spring evaluated on the GPU at full ProMotion 120Hz.
+        var animation: Animation {
+            let scaledStiffness = springSpec.stiffness * timeScale * timeScale
+            let scaledDamping = springSpec.damping * timeScale
+            return .interpolatingSpring(mass: 1, stiffness: scaledStiffness, damping: scaledDamping)
+                .delay(delay)
         }
     }
 
     init(
-        targetIndex: Int, originIndex: Int?, originOffset: CGFloat, frames: [Int: CGRect],
-        viewportHeight: CGFloat, timedWordGap: TimeInterval?, maximumDuration: TimeInterval?,
-        carrying previous: Self?
+        targetIndex: Int, originIndex: Int?, originOffset: CGFloat, estimatedDelta: CGFloat,
+        frames: [Int: CGRect], viewportHeight: CGFloat, timedWordGap: TimeInterval?,
+        maximumDuration: TimeInterval?, carrying previous: Self?
     ) {
         self.targetIndex = targetIndex
         self.originIndex = originIndex
         self.originOffset = originOffset
+        self.estimatedDelta = estimatedDelta
         self.maximumDuration = maximumDuration
-        spring = Self.lineChangeSpring(timedWordGap: timedWordGap)
+        springSpec = Self.lineChangeSpring(timedWordGap: timedWordGap)
         let now = Date.now
-        let positions = frames.map { index, frame in
-            let y = frame.minY + originOffset
+        var initialMap: [Int: CGFloat] = [:]
+        var baseOffsetMap: [Int: CGFloat] = [:]
+        initialMap.reserveCapacity(frames.count)
+        baseOffsetMap.reserveCapacity(frames.count)
+        for (index, frame) in frames {
+            let restY = frame.minY + originOffset
             let presentationY = previous?.presentationY(for: index, frame: frame, scrollOffset: originOffset, at: now)
-            return (index, presentationY ?? y)
+            let startY = presentationY ?? restY
+            initialMap[index] = startY
+            baseOffsetMap[index] = estimatedDelta + (startY - restY)
         }
-        let initialY = Dictionary(uniqueKeysWithValues: positions)
-        self.initialY = initialY
+        self.initialY = initialMap
+        self.baseOffsets = baseOffsetMap
         visibleAtOrigin = Set(frames.keys.filter { index in
-            guard let frame = frames[index], let y = initialY[index] else { return false }
+            guard let frame = frames[index], let y = initialMap[index] else { return false }
             return y < viewportHeight && y + frame.height > 0
         })
     }
@@ -69,19 +100,18 @@ struct DesktopLyricScrollTransition {
         let mounted = frames.keys.sorted()
         let participating = mounted.filter { (first...last).contains($0) }
         let reverse = originOffset < scrollOffset
-        let delayStep = reverse ? 0.025 : 0.05
+        let delayStep = reverse ? 0.020 : 0.032
         let originOrder = originIndex.flatMap { participating.firstIndex(of: $0) }
-        let settling = spring.settlingDuration(target: 1, initialVelocity: 0, epsilon: 0.001)
+        let settling = springSpec.spring.settlingDuration(target: 1, initialVelocity: 0, epsilon: 0.001)
         let plan = participating.enumerated().compactMap { order, index -> (Int, CGFloat, TimeInterval)? in
             guard let frame = frames[index] else { return nil }
             let startY = initialY[index] ?? frame.minY + originOffset
             let offset = startY - (frame.minY + scrollOffset)
-            guard offset != 0 else { return nil }
-            // MeloX counts stagger slots from the previously positioned line
-            // when it is still mounted in either viewport.
+            guard abs(offset) > 0.25 else { return nil }
             let lineOrder = originOrder.map { reverse ? $0 - order : order - $0 }
                 ?? (reverse ? participating.count - 1 - order : order)
-            return (index, offset, Double(max(lineOrder - 1, 0)) * delayStep)
+            let slot = min(max(lineOrder - 1, 0), 6)
+            return (index, offset, Double(slot) * delayStep)
         }
         guard let lastDelay = plan.map({ $0.2 }).max() else { return }
         let fullDuration = settling + lastDelay
@@ -89,16 +119,20 @@ struct DesktopLyricScrollTransition {
         guard duration > 0 else { return }
         let scale = duration / fullDuration
         rows = Dictionary(uniqueKeysWithValues: plan.map { index, offset, delay in
-            (index, Row(initialOffset: offset, delay: delay * scale, spring: spring,
+            (index, Row(initialOffset: offset, delay: delay * scale, springSpec: springSpec,
                         settlingDuration: settling * scale, timeScale: 1 / scale, startedAt: date))
         })
     }
 
     func position(for index: Int) -> DesktopLyricScrollPosition.Phase {
         if startedAt == nil {
-            return .preparing(initialY: initialY[index], originOffset: originOffset)
+            return .preparing(
+                initialY: initialY[index],
+                originOffset: originOffset,
+                baseOffset: baseOffsets[index] ?? estimatedDelta
+            )
         }
-        return rows[index].map { .moving($0) } ?? .idle
+        return rows[index].map { .moving(animation: $0.animation) } ?? .idle(cancelNudge: 0)
     }
 
     private func presentationY(for index: Int, frame: CGRect, scrollOffset: CGFloat, at date: Date) -> CGFloat {
@@ -106,42 +140,61 @@ struct DesktopLyricScrollTransition {
         return frame.minY + scrollOffset + (rows[index]?.offset(at: date) ?? 0)
     }
 
-    private static func lineChangeSpring(timedWordGap: TimeInterval?) -> Spring {
+    private static func lineChangeSpring(timedWordGap: TimeInterval?) -> SpringSpec {
         guard let timedWordGap else {
-            return Spring(mass: 1, stiffness: 100, damping: 18, allowOverDamping: true)
+            return SpringSpec(stiffness: 155, damping: 22.5)
         }
-        let progress = min(max((timedWordGap - 0.20) / 0.55, 0), 1)
-        let frequency = 2 * Double.pi / (0.48 + progress * 0.27)
-        let dampingRatio = 0.90 - progress * 0.12
-        return Spring(mass: 1, stiffness: frequency * frequency,
-                      damping: 2 * frequency * dampingRatio, allowOverDamping: true)
+        let progress = min(max((timedWordGap - 0.15) / 0.55, 0), 1)
+        let frequency = 2 * Double.pi / (0.44 + progress * 0.18)
+        let dampingRatio = 0.90 - progress * 0.08
+        return SpringSpec(stiffness: frequency * frequency, damping: 2 * frequency * dampingRatio)
     }
 }
 
+/// Single-branch GPU scroll-cascade modifier: keeps row identity intact across
+/// every line advance (zero SwiftUI view teardown) and delegates motion to Core
+/// Animation's native 120Hz ProMotion spring engine without per-frame TimelineViews.
 struct DesktopLyricScrollPosition: ViewModifier {
     enum Phase {
-        case idle
-        case preparing(initialY: CGFloat?, originOffset: CGFloat)
-        case moving(DesktopLyricScrollTransition.Row)
+        case idle(cancelNudge: CGFloat)
+        case preparing(initialY: CGFloat?, originOffset: CGFloat, baseOffset: CGFloat)
+        case moving(animation: Animation)
     }
 
     let phase: Phase
 
+    private var springOffset: CGFloat {
+        switch phase {
+        case .idle(let nudge): return nudge
+        case .preparing(_, _, let baseOffset): return baseOffset
+        case .moving: return 0
+        }
+    }
+
+    private var springAnimation: Animation? {
+        switch phase {
+        case .idle, .preparing: return nil
+        case .moving(let animation): return animation
+        }
+    }
+
     func body(content: Content) -> some View {
-        let row: DesktopLyricScrollTransition.Row? = if case let .moving(row) = phase { row } else { nil }
-        let prepared: (CGFloat?, CGFloat)? = if case let .preparing(y, origin) = phase { (y, origin) } else { nil }
-        TimelineView(.animation(paused: row == nil)) { context in
-            content
-                .offset(y: row?.offset(at: context.date) ?? 0)
-                .visualEffect { effect, geometry in
-                    guard let (initialY, originOffset) = prepared else { return effect.offset(y: 0) }
-                    // Read the actual row position from the same render pass
-                    // that applies compensation for the native scroll jump.
+        let currentPhase = phase
+        content
+            .visualEffect { effect, geometry in
+                switch currentPhase {
+                case let .preparing(initialY, originOffset, baseOffset):
+                    // Compensates the exact frame the native scroll view jumps so
+                    // visualEffect + springOffset holds each row locked at startY.
                     let viewportY = geometry.frame(in: .named("appleMusicLyricViewport")).minY
                     let startY = initialY ?? geometry.frame(in: .named("appleMusicLyricContent")).minY + originOffset
-                    return effect.offset(y: startY - viewportY)
+                    return effect.offset(y: (startY - viewportY) - baseOffset)
+                case .idle, .moving:
+                    return effect.offset(y: 0)
                 }
-        }
+            }
+            .offset(y: springOffset)
+            .animation(springAnimation, value: springOffset)
     }
 }
 #endif

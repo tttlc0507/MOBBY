@@ -80,6 +80,9 @@ struct NowPlayingView: View {
     @State private var iPadPanel: IPadPanel = .lyrics
     @State private var iPadComments: SongCommentsStore?
     @State private var playlistTrack: Track?
+    #if os(macOS)
+    @StateObject private var floatingPanel = NowPlayingFloatingPanelController()
+    #endif
 
     var body: some View {
         GeometryReader { geo in
@@ -109,9 +112,17 @@ struct NowPlayingView: View {
             .frame(width: geo.size.width)
             .environment(\.playlistPanelSelected, playlistTrack != nil)
             #if os(macOS)
+            .coordinateSpace(name: "nowPlayingRoot")
+            .environment(\.nowPlayingFloatingPanel, floatingPanel)
+            .overlay {
+                NowPlayingPopoverDismissShield()
+            }
+            .overlay {
+                NowPlayingFloatingPanelLayer(controller: floatingPanel, containerSize: geo.size)
+            }
             .overlay(alignment: .top) {
                 DesktopPlayerHandle(close: close)
-                    .padding(.top, NowPlayingSplitGeometry.verticalInset(height: geo.size.height))
+                    .padding(.top, 14)
             }
             #endif
 
@@ -141,10 +152,20 @@ struct NowPlayingView: View {
             if playlistTrack != nil { playlistTrack = player.currentTrack }
             iPadComments = iPadPanel == .comments
                 ? player.currentTrack.map { SongCommentsStore(trackID: $0.id) } : nil
+            #if os(macOS)
+            floatingPanel.dismiss()
+            #endif
         }
         #if os(macOS)
+        .onChange(of: player.showNowPlaying) { _, shown in
+            if !shown { floatingPanel.dismiss() }
+        }
         .onExitCommand {
-            close()
+            if floatingPanel.activePanel != nil {
+                floatingPanel.dismiss()
+            } else {
+                close()
+            }
         }
         #endif
     }
@@ -1162,8 +1183,149 @@ struct NowPlayingView: View {
     }
 
     private func desktopRegularLayout(size: CGSize) -> some View {
+        #if os(macOS)
+        let plan = DesktopNowPlayingSplitPlan(size: size, metadataHeight: iPadMetadataHeight)
+        return HStack(alignment: .top, spacing: plan.columnGap) {
+            desktopPlaybackControlColumn(plan: plan, onAddToPlaylist: togglePlaylistPanel)
+                .frame(width: plan.coverSize, height: plan.blockHeight, alignment: .top)
+                .zIndex(2)
+
+            playbackContentPanel
+                .environment(\.nowPlayingFlushPanelEdges, true)
+                .frame(width: plan.rightWidth, height: plan.blockHeight, alignment: .topLeading)
+                .zIndex(1)
+        }
+        .padding(.horizontal, plan.sideMargin)
+        .padding(.top, plan.topInset)
+        .frame(width: size.width, height: size.height, alignment: .top)
+        #else
         iPadRegularLayout(size: size)
+        #endif
     }
+
+    #if os(macOS)
+    private func desktopPlaybackControlColumn(plan: DesktopNowPlayingSplitPlan,
+                                              onAddToPlaylist: (() -> Void)? = nil) -> some View {
+        let controlsWidth = plan.coverSize
+        let trackHeight = 6.5 * min(1.08, plan.scale)
+        return VStack(spacing: 0) {
+            artworkView(size: plan.coverSize)
+                .accessibilityIdentifier("splitPlayerArtwork")
+                .padding(.bottom, plan.artworkGap)
+            VStack(spacing: 0) {
+                NowPlayingTrackInfoRow(onOpenDestination: openTrackDestination,
+                                       largeMetadata: true, movesMoreToDeviceRow: true,
+                                       showsMoreBesideFavorite: true,
+                                       metadataScale: plan.scale * iPadMetadataHeight
+                                           / NowPlayingSplitColumnPlan.baseMetadataHeight,
+                                       onAddToPlaylist: onAddToPlaylist)
+                    .frame(height: plan.metadataHeight)
+                    .padding(.bottom, plan.metadataGap)
+                NowPlayingScrubber(showsRemainingTime: true, rowHeight: plan.progressHeight,
+                                   trackHeight: trackHeight)
+                    .padding(.bottom, plan.progressGap)
+                PlayerTransportControls(width: controlsWidth, height: plan.transportHeight,
+                                        maxGlyphScale: plan.scale)
+                desktopLeftUtilityBar(width: controlsWidth, height: plan.utilityHeight)
+                    .padding(.top, plan.transportGap)
+                    .zIndex(10)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: controlsWidth)
+        }
+    }
+
+    /// Full-width evenly spaced utility bar aligned flush with the progress bar's
+    /// leading and trailing edges: hover volume capsule, output device, comments,
+    /// queue, lyrics, and translation/romaji.
+    private func desktopLeftUtilityBar(width: CGFloat, height: CGFloat) -> some View {
+        let showsRomaji = iPadPanel == .lyrics && playlistTrack == nil && hasLyricsRomaji
+        let canTranslate = iPadPanel == .lyrics && playlistTrack == nil && hasLyricsTranslation
+        return HStack(spacing: 0) {
+            NowPlayingHoverVolumeButton()
+
+            Spacer(minLength: 0)
+
+            CurrentPlaybackDeviceButton(
+                showsName: false,
+                tint: .white.opacity(0.68),
+                iconSize: 17,
+                buttonSide: 34,
+                usesUtilityButtonStyle: true
+            )
+
+            Spacer(minLength: 0)
+
+            DesktopUtilityIconButton(
+                icon: "text.bubble",
+                label: "歌曲评论",
+                selected: iPadPanel == .comments && playlistTrack == nil,
+                disabled: player.currentTrack == nil
+            ) {
+                if let track = player.currentTrack, iPadComments?.trackID != track.id {
+                    iPadComments = SongCommentsStore(trackID: track.id)
+                }
+                iPadPanel = iPadPanel == .comments && playlistTrack == nil ? .lyrics : .comments
+                playlistTrack = nil
+            }
+
+            Spacer(minLength: 0)
+
+            DesktopUtilityIconButton(
+                icon: "list.bullet",
+                label: "播放队列",
+                selected: iPadPanel == .queue && playlistTrack == nil
+            ) {
+                iPadPanel = iPadPanel == .queue && playlistTrack == nil ? .lyrics : .queue
+                playlistTrack = nil
+            }
+
+            Spacer(minLength: 0)
+
+            DesktopUtilityIconButton(
+                icon: "quote.bubble",
+                label: "歌词",
+                selected: lyricsPanelSelected(singleColumn: false)
+            ) {
+                showLyricsOnMobile = true
+                playlistTrack = nil
+                iPadPanel = .lyrics
+            }
+
+            if showsRomaji {
+                Spacer(minLength: 0)
+
+                DesktopUtilityIconButton(
+                    icon: "",
+                    label: "罗马音",
+                    selected: settings.lyricsAnnotation == .romaji,
+                    customIcon: Image("LyricsRomaji").renderingMode(.template)
+                ) {
+                    settings.lyricsAnnotation = settings.lyricsAnnotation == .romaji ? .off : .romaji
+                }
+                .accessibilityValue(settings.lyricsAnnotation == .romaji ? "已显示" : "已隐藏")
+                .accessibilityIdentifier("iPadLyricsRomajiButton")
+            }
+
+            Spacer(minLength: 0)
+
+            DesktopUtilityIconButton(
+                icon: "translate",
+                label: "歌词翻译",
+                selected: canTranslate && settings.showLyricsTranslation,
+                disabled: !canTranslate,
+                customIcon: Image("LyricsLanguages").renderingMode(.template)
+            ) {
+                settings.showLyricsTranslation.toggle()
+            }
+            .accessibilityValue(canTranslate && settings.showLyricsTranslation ? "已显示" : "已隐藏")
+            .accessibilityIdentifier("iPadLyricsTranslationButton")
+        }
+        .frame(width: width, height: height, alignment: .center)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("splitPlayerLeftFooter")
+    }
+    #endif
 
     private func compactLayout(size: CGSize) -> some View {
         let width = max(0, min(size.width - 64, 420))
@@ -1519,48 +1681,42 @@ struct NowPlayingTrackMoreMenu: View {
     var showsPlaybackControls = false
     var showsPlaybackPanels = false
     var usesPortraitStyle = true
+    var compactIconSize: CGFloat? = nil
+    var compactButtonSide: CGFloat? = nil
     var onAddToPlaylist: (() -> Void)? = nil
     var onOpenDestination: ((Destination) -> Void)? = nil
     @EnvironmentObject private var account: AccountStore
 
     #if os(macOS)
     @EnvironmentObject private var settings: SettingsManager
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.nowPlayingFloatingPanel) private var floatingPanel
     @State private var showsMorePopover = false
+    @State private var anchorRect: CGRect = .zero
     #endif
 
     var body: some View {
         #if os(macOS)
-        Button { showsMorePopover.toggle() } label: {
+        Button {
+            if let floatingPanel {
+                floatingPanel.toggle(id: "trackMore", anchorRect: anchorRect, width: 286) {
+                    desktopMorePanelContent
+                }
+            } else {
+                showsMorePopover.toggle()
+            }
+        } label: {
             moreButtonLabel
         }
         .buttonStyle(.pressable)
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .named("nowPlayingRoot"))
+        } action: { rect in
+            anchorRect = rect
+        }
         .popover(isPresented: $showsMorePopover, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 8) {
-                if showsPlaybackPanels {
-                    Button {
-                        player.activePanel = player.activePanel == .lyrics ? nil : .lyrics
-                        showsMorePopover = false
-                    } label: { Label("歌词", systemImage: "quote.bubble") }
-                    Button {
-                        settings.showDesktopLyrics.toggle()
-                        showsMorePopover = false
-                    } label: { Label("桌面歌词", systemImage: "inset.filled.bottomthird.square") }
-                    Button {
-                        player.activePanel = player.activePanel == .queue ? nil : .queue
-                        showsMorePopover = false
-                    } label: { Label("播放列表", systemImage: "list.bullet") }
-                    .disabled(player.isFMMode)
-                    Divider()
-                }
-                menuContents
-            }
-            .padding(12)
-            .frame(width: 286)
-            .buttonStyle(LyricsMoreMenuRowStyle())
-            // Submenus reuse the row button style so they match the other rows.
-            .menuStyle(.button)
-            .menuIndicator(.hidden)
-            .labelStyle(.titleAndIcon)
+            desktopMorePanelContent
+                .syncPopoverAppearance(to: colorScheme)
         }
         .accessibilityLabel("更多操作")
         .accessibilityIdentifier(accessibilityID)
@@ -1581,11 +1737,49 @@ struct NowPlayingTrackMoreMenu: View {
         #endif
     }
 
+    #if os(macOS)
+    private func dismissMoreMenu() {
+        showsMorePopover = false
+        floatingPanel?.dismiss()
+    }
+
+    private var desktopMorePanelContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if showsPlaybackPanels {
+                Button {
+                    player.activePanel = player.activePanel == .lyrics ? nil : .lyrics
+                    dismissMoreMenu()
+                } label: { Label("歌词", systemImage: "quote.bubble") }
+                Button {
+                    settings.showDesktopLyrics.toggle()
+                    dismissMoreMenu()
+                } label: { Label("桌面歌词", systemImage: "inset.filled.bottomthird.square") }
+                Button {
+                    player.activePanel = player.activePanel == .queue ? nil : .queue
+                    dismissMoreMenu()
+                } label: { Label("播放列表", systemImage: "list.bullet") }
+                .disabled(player.isFMMode)
+                Divider()
+            }
+            menuContents
+        }
+        .padding(12)
+        .frame(width: 286)
+        .buttonStyle(LyricsMoreMenuRowStyle())
+        // Submenus reuse the row button style so they match the other rows.
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .labelStyle(.titleAndIcon)
+    }
+    #endif
+
     private var moreButtonLabel: some View {
-        Image(systemName: "ellipsis")
-            .font(usesPortraitStyle ? .title3.weight(.semibold) : .system(size: 22, weight: .medium))
+        let side = compactButtonSide ?? (usesPortraitStyle ? 40 : 44)
+        return Image(systemName: "ellipsis")
+            .font(compactIconSize.map { .system(size: $0, weight: .medium) }
+                ?? (usesPortraitStyle ? .title3.weight(.semibold) : .system(size: 22, weight: .medium)))
             .foregroundStyle(usesPortraitStyle ? .white : tint)
-            .frame(width: usesPortraitStyle ? 40 : 44, height: usesPortraitStyle ? 40 : 44)
+            .frame(width: side, height: side)
             .contentShape(Circle())
     }
 
@@ -1615,13 +1809,23 @@ struct NowPlayingTrackMoreMenu: View {
         Divider()
         if track.album.id != 0 {
             let album = track.album
-            Button { onOpenDestination?(.album(album.id)) } label: {
+            Button {
+                #if os(macOS)
+                dismissMoreMenu()
+                #endif
+                onOpenDestination?(.album(album.id))
+            } label: {
                 Label("前往专辑：" + album.name, systemImage: "music.note.list")
             }
         }
         Menu {
             ForEach(track.artists.filter { $0.id != 0 }) { artist in
-                Button(artist.name) { onOpenDestination?(.artist(artist.id)) }
+                Button(artist.name) {
+                    #if os(macOS)
+                    dismissMoreMenu()
+                    #endif
+                    onOpenDestination?(.artist(artist.id))
+                }
             }
         } label: { Label("前往歌手", systemImage: "music.mic") }
         Divider()
@@ -1641,7 +1845,7 @@ struct NowPlayingTrackMoreMenu: View {
             Platform.copyToPasteboard(string: track.musicShareURL?.absoluteString ?? "")
             ToastCenter.shared.show(String(localized: "链接已复制"))
             #if os(macOS)
-            showsMorePopover = false
+            dismissMoreMenu()
             #endif
         } label: {
             Label("复制链接", systemImage: "link")
@@ -1739,7 +1943,7 @@ struct NowPlayingTrackMoreMenu: View {
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
-        .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        .background(.primary.opacity(floatingPanel != nil ? 0.12 : 0.06), in: RoundedRectangle(cornerRadius: 8))
         .accessibilityLabel(title)
     }
     #endif
@@ -1829,11 +2033,10 @@ struct NowPlayingScrubber: View {
     }
 
     var body: some View {
-        // Read the engine clock without publishing per-frame playback updates
-        // to the rest of the player. 30 Hz moves the fill under a point per
-        // step; display rate (120 Hz on ProMotion) re-rendered the dock and the
-        // player every frame, stalling window and presentation animations.
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !updatesContinuously)) { _ in
+        // Read the engine clock without publishing per-frame playback updates.
+        // 4 Hz (0.25s) matches PlayerBar and cuts SwiftUI scrubber rebuilds by ~87%
+        // while keeping dragging completely live.
+        TimelineView(.animation(minimumInterval: 0.25, paused: !updatesContinuously)) { _ in
             let duration = isDragging ? dragDuration : player.duration
             let position = isDragging ? dragProgress : player.livePlaybackTime
             let elapsed = position.isFinite ? max(position, 0) : clock.progress
@@ -2042,6 +2245,186 @@ private struct DesktopPlayerHandle: View {
             .accessibilityHint("向下拖动或点按以收起")
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { close() }
+    }
+}
+
+private struct NowPlayingPopoverDismissShield: View {
+    @ObservedObject private var guardState = ActivePopoverGuard.shared
+
+    var body: some View {
+        if guardState.blocksBackgroundClicks {
+            PopoverClickShield()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct DesktopUtilityIconButton: View {
+    let icon: String
+    let label: String
+    let selected: Bool
+    var disabled: Bool = false
+    var customIcon: Image? = nil
+    let action: () -> Void
+
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if let customIcon {
+                    customIcon.resizable()
+                        .scaledToFit()
+                        .frame(width: 22, height: 17)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 17, weight: .medium))
+                }
+            }
+            .foregroundStyle(.white.opacity(disabled ? 0.28 : (selected ? 1 : (isHovered ? 0.92 : 0.68))))
+            .frame(width: 34, height: 34)
+            .background {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(.white.opacity(disabled ? 0 : (selected ? 0.16 : (isHovered ? 0.09 : 0))))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.pressable)
+        .disabled(disabled)
+        .onHover { isHovered = $0 }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: selected)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .help(label)
+    }
+}
+
+/// Speaker button for the macOS Now Playing utility bar whose vertical glass
+/// volume capsule appears on hover (and stays open while dragging).
+private struct NowPlayingHoverVolumeButton: View {
+    @EnvironmentObject private var player: PlayerService
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var isButtonHovered = false
+    @State private var isPopupHovered = false
+    @State private var isDragging = false
+    @State private var isPopupVisible = false
+    @State private var dismissTask: Task<Void, Never>?
+    @State private var lastNonZeroVolume: Float = 0.6
+
+    private var volumeIcon: String {
+        switch player.volume {
+        case ...0.001: return "speaker.slash"
+        case ..<0.35: return "speaker.wave.1"
+        case ..<0.75: return "speaker.wave.2"
+        default: return "speaker.wave.3"
+        }
+    }
+
+    var body: some View {
+        Button(action: toggleMute) {
+            Image(systemName: volumeIcon)
+                .modifier(PlayerSymbolTransition(symbol: volumeIcon))
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.white.opacity(isPopupVisible ? 1 : (isButtonHovered ? 0.92 : 0.68)))
+                .frame(width: 34, height: 34)
+                .background {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(.white.opacity(isPopupVisible ? 0.16 : (isButtonHovered ? 0.09 : 0)))
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.pressable)
+        .onHover { hovering in
+            isButtonHovered = hovering
+            updatePopupVisibility()
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isButtonHovered)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: isPopupVisible)
+        .overlay(alignment: .bottom) {
+            if isPopupVisible {
+                VStack(spacing: 0) {
+                    PlayerSlider(
+                        fraction: Double(player.volume),
+                        axis: .vertical,
+                        fillColor: .white,
+                        trackColor: .white.opacity(0.24),
+                        trackHeight: 5,
+                        alwaysShowThumb: true,
+                        onChanged: { value in
+                            player.volume = Float(value)
+                            if value > 0.01 { lastNonZeroVolume = Float(value) }
+                        },
+                        onEnded: { value in
+                            player.volume = Float(value)
+                            if value > 0.01 { lastNonZeroVolume = Float(value) }
+                        },
+                        onDraggingChanged: { dragging in
+                            isDragging = dragging
+                            updatePopupVisibility()
+                        }
+                    )
+                    .frame(width: 24, height: 118)
+                    .padding(.vertical, 14)
+                    .padding(.horizontal, 9)
+                    .modifier(NowPlayingClearGlassSurface(shape: Capsule()))
+                    .blocksTouchPassThrough(in: Capsule())
+
+                    // Seamless hover bridge between the floating capsule and button.
+                    Color.clear
+                        .frame(width: 42, height: 10)
+                        .contentShape(Rectangle())
+                }
+                .padding(.bottom, 34)
+                .onHover { hovering in
+                    isPopupHovered = hovering
+                    updatePopupVisibility()
+                }
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.88, anchor: .bottom)))
+            }
+        }
+        .zIndex(20)
+        .onDisappear {
+            dismissTask?.cancel()
+            dismissTask = nil
+        }
+        .accessibilityLabel("音量")
+        .accessibilityValue("\(Int((player.volume * 100).rounded()))%")
+        .help("悬停调节音量，点按静音")
+    }
+
+    private func toggleMute() {
+        if player.volume > 0.001 {
+            lastNonZeroVolume = player.volume
+            player.volume = 0
+        } else {
+            player.volume = max(0.25, lastNonZeroVolume)
+        }
+    }
+
+    private func updatePopupVisibility() {
+        let shouldShow = isButtonHovered || isPopupHovered || isDragging
+        if shouldShow {
+            dismissTask?.cancel()
+            dismissTask = nil
+            if !isPopupVisible {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.84)) {
+                    isPopupVisible = true
+                }
+            }
+        } else if isPopupVisible {
+            dismissTask?.cancel()
+            dismissTask = Task {
+                do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+                guard !Task.isCancelled, !isButtonHovered, !isPopupHovered, !isDragging else { return }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                    isPopupVisible = false
+                }
+            }
+        }
     }
 }
 #endif

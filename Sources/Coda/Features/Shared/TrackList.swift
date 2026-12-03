@@ -565,9 +565,10 @@ struct TrackRow: View {
 /// happened.
 struct PlayingIndicator: View {
     var animating: Bool
+    @ObservedObject private var windowVisibility = MainWindowVisibility.shared
 
     var body: some View {
-        SpectrumBars(animating: animating)
+        SpectrumBars(animating: animating && windowVisibility.isVisible)
             .frame(width: SpectrumBarsView.width, height: SpectrumBarsView.maxHeight)
     }
 }
@@ -607,6 +608,7 @@ final class SpectrumBarsView: PlatformView {
 
     private var bars: [CALayer] = []
     private var timer: Timer?
+    private var spectrumConsumer: AudioSpectrum.ConsumerToken?
     private var startedAt = CACurrentMediaTime()
 
     var animating = false {
@@ -653,10 +655,28 @@ final class SpectrumBarsView: PlatformView {
         super.layout()
         positionBars()
     }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            stop()
+        } else if animating {
+            start()
+        }
+    }
     #else
     override func layoutSubviews() {
         super.layoutSubviews()
         positionBars()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            stop()
+        } else if animating {
+            start()
+        }
     }
     #endif
 
@@ -669,12 +689,16 @@ final class SpectrumBarsView: PlatformView {
     }
 
     private func start() {
-        guard timer == nil else { return }
+        guard timer == nil, window != nil else { return }
         startedAt = CACurrentMediaTime()
-        // Common mode so the bars keep moving while a list is being scrolled.
-        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+        if spectrumConsumer == nil {
+            spectrumConsumer = AudioSpectrum.shared.acquireConsumer()
+        }
+        // 20 Hz with 15ms coalescing tolerance keeps the 14pt bars lively at lower power.
+        let timer = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
+        timer.tolerance = 0.015
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
     }
@@ -682,6 +706,7 @@ final class SpectrumBarsView: PlatformView {
     private func stop() {
         timer?.invalidate()
         timer = nil
+        spectrumConsumer = nil
         apply(scaleForAll: Self.minHeight / Self.maxHeight)
     }
 

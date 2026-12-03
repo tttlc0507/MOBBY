@@ -174,6 +174,92 @@ struct NowPlayingSplitColumnPlan: Equatable {
     }
 }
 
+#if os(macOS)
+/// Vertically centered, horizontally symmetric layout for the macOS Now Playing
+/// screen: left column holds artwork, metadata, scrubber, transport controls,
+/// and a centered utility row (hover volume, output device, comments, queue,
+/// lyrics, translation), leaving the right column clean full-height for lyrics,
+/// comments, and queue.
+struct DesktopNowPlayingSplitPlan: Equatable {
+    let size: CGSize
+    let sideMargin: CGFloat
+    let columnGap: CGFloat
+    let coverSize: CGFloat
+    let rightWidth: CGFloat
+    let scale: CGFloat
+    let metadataHeight: CGFloat
+    let progressHeight: CGFloat
+    let transportHeight: CGFloat
+    let utilityHeight: CGFloat
+    let artworkGap: CGFloat
+    let metadataGap: CGFloat
+    let progressGap: CGFloat
+    let transportGap: CGFloat
+    let blockHeight: CGFloat
+    let topInset: CGFloat
+
+    init(size: CGSize, metadataHeight baseMetadata: CGFloat = NowPlayingSplitColumnPlan.baseMetadataHeight) {
+        self.size = size
+        let sideMargin = min(76, max(44, (size.width * 0.06).rounded()))
+        let columnGap = min(72, max(44, (size.width * 0.055).rounded()))
+        let usableWidth = max(0, size.width - sideMargin * 2 - columnGap)
+        let maxCoverWidth = min(390, usableWidth * 0.42)
+        let minVerticalMargin = max(48, (size.height * 0.068).rounded())
+        let maxBlockHeight = max(240, size.height - minVerticalMargin * 2)
+        let utilityH: CGFloat = 36
+
+        func nonCoverHeight(_ s: CGFloat) -> CGFloat {
+            let rows = (baseMetadata + 48 + 56) * s + utilityH
+            let gaps: CGFloat = (24 + 10 + 10 + 16) * s
+            return rows + gaps
+        }
+        func clampScale(_ cover: CGFloat) -> CGFloat {
+            min(1.08, max(0.86, cover / 380))
+        }
+        func solve() -> (cover: CGFloat, scale: CGFloat) {
+            var s: CGFloat = 1
+            var c: CGFloat = 0
+            for _ in 0..<8 {
+                let heightLimit = maxBlockHeight - nonCoverHeight(s)
+                c = max(0, min(maxCoverWidth, heightLimit))
+                s = clampScale(c)
+            }
+            let finalHeightLimit = maxBlockHeight - nonCoverHeight(s)
+            return (max(0, min(maxCoverWidth, finalHeightLimit)), s)
+        }
+
+        let solved = solve()
+        let s = solved.scale
+        let cover = solved.cover.rounded()
+        let metadataH = (baseMetadata * s).rounded()
+        let progressH = (48 * s).rounded()
+        let transportH = (56 * s).rounded()
+        let artGap = (24 * s).rounded()
+        let metaGap = (10 * s).rounded()
+        let progGap = (10 * s).rounded()
+        let transGap = (16 * s).rounded()
+        let blockH = cover + artGap + metadataH + metaGap + progressH + progGap + transportH + transGap + utilityH
+        let centeredTop = max(42, ((size.height - blockH) * 0.5).rounded())
+
+        self.sideMargin = sideMargin
+        self.columnGap = columnGap
+        self.coverSize = cover
+        self.rightWidth = max(0, usableWidth - cover)
+        self.scale = s
+        self.metadataHeight = metadataH
+        self.progressHeight = progressH
+        self.transportHeight = transportH
+        self.utilityHeight = utilityH
+        self.artworkGap = artGap
+        self.metadataGap = metaGap
+        self.progressGap = progGap
+        self.transportGap = transGap
+        self.blockHeight = blockH
+        self.topInset = centeredTop
+    }
+}
+#endif
+
 private struct NowPlayingFlushPanelEdgesKey: EnvironmentKey {
     static let defaultValue = false
 }

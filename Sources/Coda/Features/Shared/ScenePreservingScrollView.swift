@@ -62,7 +62,9 @@ struct ScenePreservingScrollView<Content: View>: View {
         .padding(.vertical, -fingerTouchClearance)
         .modifier(IPadScrollOverflow(enabled: allowsChromeOverflow))
         #elseif os(macOS)
-        .modifier(DesktopScrollOverflow(enabled: mainColumnGeometry != nil && !compactWindowLayout))
+        // Only horizontal shelves disable clipping (so hover elevation does not clip);
+        // keeping vertical scroll views clipped preserves LazyVStack off-screen culling.
+        .modifier(DesktopScrollOverflow(enabled: axes == .horizontal && mainColumnGeometry != nil && !compactWindowLayout))
         #endif
     }
 }

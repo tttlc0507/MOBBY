@@ -523,34 +523,71 @@ enum SoundSettings {
 struct CurrentPlaybackDeviceButton: View {
     var showsName = true
     var tint: Color = .white.opacity(0.85)
+    var iconSize: CGFloat = 19
+    var buttonSide: CGFloat = 44
+    var usesUtilityButtonStyle = false
     @ObservedObject private var controller = AudioOutputController.shared
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.nowPlayingFloatingPanel) private var floatingPanel
     @State private var isPresented = false
+    @State private var isHovered = false
+    @State private var anchorRect: CGRect = .zero
+
+    private var isPanelOpen: Bool {
+        isPresented || floatingPanel?.activePanel?.id == "outputDevice"
+    }
 
     var body: some View {
-        Button { isPresented.toggle() } label: {
-            HStack(spacing: 8) {
+        let active = isPanelOpen
+        let iconTint = usesUtilityButtonStyle ? .white.opacity(active ? 1 : (isHovered ? 0.92 : 0.68)) : tint
+        Button {
+            if let floatingPanel {
+                floatingPanel.toggle(id: "outputDevice", anchorRect: anchorRect, width: 290) {
+                    OutputDevicePanel(controller: controller) { floatingPanel.dismiss() }
+                }
+            } else {
+                isPresented.toggle()
+            }
+        } label: {
+            HStack(spacing: 6) {
                 Image(systemName: controller.isRoutedAway ? "hifispeaker" : "laptopcomputer")
-                    .frame(width: 24)
-                    .font(.system(size: 19, weight: .medium))
-                    .offset(x: showsName ? 0 : 4)
+                    .frame(width: showsName ? 20 : nil)
+                    .font(.system(size: iconSize, weight: .medium))
                 if showsName {
                     Text(controller.currentDisplayName)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 12.5, weight: .medium))
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
             }
-            .foregroundStyle(tint)
+            .foregroundStyle(iconTint)
             .padding(.horizontal, showsName ? 8 : 0)
-            .frame(minWidth: 44, maxWidth: showsName ? nil : 44, minHeight: 44)
+            .frame(minWidth: buttonSide, maxWidth: showsName ? nil : buttonSide, minHeight: buttonSide)
+            .background {
+                if usesUtilityButtonStyle {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(.white.opacity(active ? 0.16 : (isHovered ? 0.09 : 0)))
+                }
+            }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
+        .onHover { isHovered = $0 }
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .named("nowPlayingRoot"))
+        } action: { rect in
+            anchorRect = rect
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: active)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
         .popover(isPresented: $isPresented, arrowEdge: .top) {
             OutputDevicePanel(controller: controller) { isPresented = false }
+                .syncPopoverAppearance(to: colorScheme)
         }
         .accessibilityLabel("输出设备")
         .accessibilityValue(controller.currentDisplayName)
+        .help("输出设备：\(controller.currentDisplayName)")
     }
 }
 #endif

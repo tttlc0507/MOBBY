@@ -51,12 +51,6 @@ struct DesktopNowPlayingPresentation<Content: View>: NSViewRepresentable {
 
     final class PlayerSurface: NSView {
         private let surface = NSView()
-        private let maskLayer: CALayer = {
-            let layer = CALayer()
-            layer.backgroundColor = NSColor.black.cgColor
-            layer.cornerCurve = .continuous
-            return layer
-        }()
         private var hosting: NSHostingView<AnyView>?
         private var presented = false
         private var generation = 0
@@ -69,6 +63,8 @@ struct DesktopNowPlayingPresentation<Content: View>: NSViewRepresentable {
             wantsLayer = true
             layer?.masksToBounds = true
             surface.wantsLayer = true
+            surface.layer?.masksToBounds = true
+            surface.layer?.cornerCurve = .continuous
             addSubview(surface)
             surface.isHidden = true
         }
@@ -125,46 +121,45 @@ struct DesktopNowPlayingPresentation<Content: View>: NSViewRepresentable {
             }
         }
 
-        // MARK: Zoom geometry
+        // MARK: Spring Zoom geometry (pure GPU transform + hardware cornerRadius, no offscreen CALayer.mask)
 
-        /// Where the surface is drawn: an ancestor transform plus a rounded
-        /// mask in the surface's own (untransformed) bounds. The hosted views
-        /// keep their full-window layout in every state.
         private struct Geometry {
             var transform: CATransform3D
-            var maskSize: CGSize
             var cornerRadius: CGFloat
             var opacity: Float
         }
 
         private var expandedGeometry: Geometry {
-            Geometry(transform: CATransform3DIdentity, maskSize: bounds.size, cornerRadius: 0, opacity: 1)
+            Geometry(transform: CATransform3DIdentity, cornerRadius: 0, opacity: 1)
         }
 
-        /// The surface scaled to the player bar's width, centered on it and
-        /// masked to a strip of the bar's height. Without a visible bar it
-        /// sits below the window, as the earlier slide did.
+        /// Apple-style large-surface spring origin: blooms smoothly upward from
+        /// the floating player bar with rounded corners and zero offscreen masking.
         private func collapsedGeometry() -> (geometry: Geometry, fades: Bool) {
             if reduceMotion {
-                return (Geometry(transform: CATransform3DIdentity, maskSize: bounds.size,
-                                 cornerRadius: 0, opacity: 0), false)
+                return (Geometry(transform: CATransform3DIdentity, cornerRadius: 0, opacity: 0), false)
             }
-            guard let source = zoomSourceFrame(), bounds.width > 0, bounds.height > 0 else {
+            guard bounds.width > 0, bounds.height > 0 else {
                 return (Geometry(transform: CATransform3DMakeTranslation(0, -bounds.height, 0),
-                                 maskSize: bounds.size, cornerRadius: 0, opacity: 1), false)
+                                 cornerRadius: 0, opacity: 1), false)
             }
-            let scale = max(0.05, source.frame.width / bounds.width)
+            let scale: CGFloat = 0.84
             let anchor = surfaceAnchor
             let center = CGPoint(x: bounds.midX, y: bounds.midY)
+            let targetMidX: CGFloat
+            let targetMidY: CGFloat
+            if let source = zoomSourceFrame() {
+                targetMidX = center.x + (source.frame.midX - center.x) * 0.45
+                targetMidY = center.y + (source.frame.midY - center.y) * 0.38
+            } else {
+                targetMidX = center.x
+                targetMidY = center.y - bounds.height * 0.14
+            }
             // Layer transforms apply about the anchor: p' = a + s(p - a) + t.
-            let tx = source.frame.midX - anchor.x - scale * (center.x - anchor.x)
-            let ty = source.frame.midY - anchor.y - scale * (center.y - anchor.y)
+            let tx = targetMidX - anchor.x - scale * (center.x - anchor.x)
+            let ty = targetMidY - anchor.y - scale * (center.y - anchor.y)
             let transform = CATransform3DScale(CATransform3DMakeTranslation(tx, ty, 0), scale, scale, 1)
-            return (Geometry(transform: transform,
-                             maskSize: CGSize(width: bounds.width,
-                                              height: min(bounds.height, source.frame.height / scale)),
-                             cornerRadius: source.cornerRadius / scale,
-                             opacity: 1), true)
+            return (Geometry(transform: transform, cornerRadius: 30, opacity: 1), true)
         }
 
         private var surfaceAnchor: CGPoint {
@@ -190,23 +185,23 @@ struct DesktopNowPlayingPresentation<Content: View>: NSViewRepresentable {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer.transform = geometry.transform
+            layer.cornerRadius = geometry.cornerRadius
             layer.opacity = geometry.opacity
-            if layer.mask !== maskLayer { layer.mask = maskLayer }
-            maskLayer.bounds = CGRect(origin: .zero, size: geometry.maskSize)
-            maskLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-            maskLayer.cornerRadius = geometry.cornerRadius
             CATransaction.commit()
         }
 
-        /// Full-size surface with no mask, so window resizing and the hosted
-        /// views are untouched while the player is up.
         private func settleExpanded() {
+            guard let layer = surface.layer else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            surface.layer?.mask = nil
-            surface.layer?.transform = CATransform3DIdentity
-            surface.layer?.opacity = 1
+            layer.transform = CATransform3DIdentity
+            layer.cornerRadius = 0
+            layer.opacity = 1
             CATransaction.commit()
+        }
+
+        private static var proMotionRate: CAFrameRateRange {
+            CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         }
 
         private static func spring(_ keyPath: String, from: Any?, to: Any?,
@@ -218,20 +213,18 @@ struct DesktopNowPlayingPresentation<Content: View>: NSViewRepresentable {
             animation.fromValue = from
             animation.toValue = to
             animation.duration = animation.settlingDuration
+            animation.preferredFrameRateRange = proMotionRate
             return animation
         }
 
         private func animate(toPresented: Bool, token: Int) {
             guard let layer = surface.layer else { return }
-            // Continue from what is on screen, so an interrupted open or close
-            // turns around without a jump.
             let visible = layer.presentation() ?? layer
-            if layer.mask !== maskLayer { setModel(Geometry(
-                transform: visible.transform, maskSize: bounds.size,
-                cornerRadius: 0, opacity: visible.opacity)) }
-            let visibleMask = maskLayer.presentation() ?? maskLayer
-            let start = Geometry(transform: visible.transform, maskSize: visibleMask.bounds.size,
-                                 cornerRadius: visibleMask.cornerRadius, opacity: visible.opacity)
+            let start = Geometry(
+                transform: visible.transform,
+                cornerRadius: visible.cornerRadius,
+                opacity: visible.opacity
+            )
             let collapsed = collapsedGeometry()
             var end = toPresented ? expandedGeometry : collapsed.geometry
             let fadesOut = !toPresented && collapsed.fades && !reduceMotion
@@ -239,49 +232,43 @@ struct DesktopNowPlayingPresentation<Content: View>: NSViewRepresentable {
             setModel(end)
 
             let now = layer.convertTime(CACurrentMediaTime(), from: nil)
-            var animations: [(String, CAAnimation, CALayer)] = []
-            var duration: CFTimeInterval
+            var animations: [(String, CAAnimation)] = []
             if reduceMotion {
                 let fade = CABasicAnimation(keyPath: "opacity")
                 fade.fromValue = start.opacity
                 fade.toValue = end.opacity
                 fade.duration = 0.2
                 fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                animations.append(("opacity", fade, layer))
-                duration = 0.2
+                fade.preferredFrameRateRange = Self.proMotionRate
+                animations.append(("opacity", fade))
             } else {
-                let ratio: CGFloat = toPresented ? 0.9 : 0.92
-                let stiffness: CGFloat = toPresented ? 220 : 280
+                // Smooth critically-damped Apple expansion: crisp lift that decelerates cleanly
+                // to rest with zero end-of-motion bounce, running at full 120 Hz ProMotion cadence.
+                let ratio: CGFloat = toPresented ? 1.0 : 0.96
+                let stiffness: CGFloat = toPresented ? 280 : 360
                 let motion = Self.spring("transform", from: NSValue(caTransform3D: start.transform),
                                          to: NSValue(caTransform3D: end.transform),
                                          dampingRatio: ratio, stiffness: stiffness)
-                let maskBounds = Self.spring("bounds",
-                                             from: NSValue(rect: CGRect(origin: .zero, size: start.maskSize)),
-                                             to: NSValue(rect: CGRect(origin: .zero, size: end.maskSize)),
-                                             dampingRatio: 1, stiffness: stiffness)
                 let corner = Self.spring("cornerRadius", from: start.cornerRadius, to: end.cornerRadius,
-                                         dampingRatio: 1, stiffness: stiffness)
-                animations += [("transform", motion, layer),
-                               ("bounds", maskBounds, maskLayer),
-                               ("cornerRadius", corner, maskLayer)]
-                // The spring's tail is invisible; finish once it has settled
-                // to within a fraction of a point.
-                duration = min(motion.duration, toPresented ? 0.55 : 0.45)
-                animations.forEach { $0.1.duration = duration }
+                                         dampingRatio: 1.0, stiffness: stiffness)
+                let duration = min(motion.settlingDuration, toPresented ? 0.48 : 0.40)
+                motion.duration = duration
+                corner.duration = duration
+                animations += [("transform", motion), ("cornerRadius", corner)]
 
-                // Cross-fade with the player bar: in quickly on open, out over
-                // the last part of the shrink on close.
                 let fadesIn = toPresented && start.opacity < 1
                 if fadesIn || fadesOut || start.opacity != end.opacity {
                     let fade = CABasicAnimation(keyPath: "opacity")
                     fade.fromValue = fadesIn ? 0 : start.opacity
                     fade.toValue = end.opacity
-                    fade.duration = fadesOut ? 0.18 : 0.16
+                    fade.duration = fadesOut ? 0.18 : 0.14
+                    fade.timingFunction = CAMediaTimingFunction(name: fadesOut ? .easeIn : .easeOut)
+                    fade.preferredFrameRateRange = Self.proMotionRate
                     if fadesOut {
-                        fade.beginTime = now + duration * 0.4
+                        fade.beginTime = now + duration * 0.28
                         fade.fillMode = .backwards
                     }
-                    animations.append(("opacity", fade, layer))
+                    animations.append(("opacity", fade))
                 }
             }
 
@@ -298,8 +285,8 @@ struct DesktopNowPlayingPresentation<Content: View>: NSViewRepresentable {
                 self.hosting = nil
                 self.onDismissed?()
             }
-            for (key, animation, target) in animations {
-                target.add(animation, forKey: "playerPresentation.\(key)")
+            for (key, animation) in animations {
+                layer.add(animation, forKey: "playerPresentation.\(key)")
             }
             CATransaction.commit()
         }
@@ -314,18 +301,14 @@ struct DesktopNowPlayingPresentation<Content: View>: NSViewRepresentable {
                   let layer = surface.layer else { return }
             if !dragging {
                 dragging = true
-                // Drop any running open animation; its completion must not
-                // reset the surface under the pointer.
                 generation += 1
                 layer.removeAllAnimations()
-                maskLayer.removeAllAnimations()
             }
             let offset = translation >= 0
                 ? translation
                 : -Self.rubberBand(-translation, limit: bounds.height * 0.08)
             setModel(Geometry(transform: CATransform3DMakeTranslation(0, -offset, 0),
-                              maskSize: bounds.size,
-                              cornerRadius: min(18, max(0, offset) / 8),
+                              cornerRadius: min(22, max(0, offset) / 7),
                               opacity: 1))
         }
 
@@ -350,7 +333,6 @@ struct DesktopNowPlayingPresentation<Content: View>: NSViewRepresentable {
         func cancelPresentation() {
             generation += 1
             surface.layer?.removeAllAnimations()
-            maskLayer.removeAllAnimations()
             onDismissed = nil
         }
     }

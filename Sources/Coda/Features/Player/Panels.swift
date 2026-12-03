@@ -128,32 +128,34 @@ struct LyricsPanel: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
                 if settings.lyricsAnnotation == .romaji, let romaji = line.romaji {
                     Text(romaji)
-                        .font(.system(size: isActive ? 12 : 11))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(isActive ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
                 }
+                // Keep the typesetting size & weight constant at the active scale and
+                // animate via scaleEffect so lines never rewrap (1-line <-> 2-line)
+                // or cause layout jumps when activating and shrinking back.
                 LyricText(
                     line: line,
-                    size: isActive ? 16 : 14,
-                    weight: isActive ? .bold : .medium,
-                    // Core Text needs a resolved colour, so the hierarchical
-                    // styles the other rows use are spelled out here.
+                    size: 19,
+                    weight: .bold,
                     color: isActive ? .primary : .secondary
                 )
                 if settings.showLyricsTranslation, let translation = line.translation {
                     Text(translation)
-                        .font(.system(size: isActive ? 13 : 12))
+                        .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(isActive ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
                 }
             }
             .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .scaleEffect(isActive ? 1.0 : 0.76, anchor: .leading)
+            .opacity(isActive ? 1.0 : (isUserScrolling ? 0.68 : 0.45))
             .contentShape(Rectangle())
-            .opacity(isActive ? 1 : 0.75)
-            .blur(radius: isActive || isUserScrolling ? 0 : 0.3)
         }
         .buttonStyle(.plain)
-        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: isActive)
-        .animation(.easeOut(duration: 0.25), value: isUserScrolling)
+        .animation(.spring(response: 0.46, dampingFraction: 0.86), value: isActive)
+        .animation(.easeOut(duration: 0.2), value: isUserScrolling)
     }
 }
 
